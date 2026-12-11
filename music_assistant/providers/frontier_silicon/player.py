@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from contextlib import suppress
 from dataclasses import replace
@@ -40,6 +41,10 @@ DMR_UUID = Endpoint[str]("netRemote.sys.info.dmruuid", "c8_array")
 GROUP_STATE = Endpoint[int]("netRemote.multiroom.group.state", "u8")
 GROUP_ID = Endpoint[str]("netRemote.multiroom.group.id", "c8_array")
 GROUP_NAME = Endpoint[str]("netRemote.multiroom.group.name", "c8_array")
+GROUP_STREAMABLE = Endpoint[int]("netRemote.multiroom.group.streamable", "u8")
+GROUP_SERVER_STATUS = Endpoint[int]("netRemote.multiroom.device.serverStatus", "u8")
+GROUP_CLIENT_STATUS = Endpoint[int]("netRemote.multiroom.device.clientStatus", "u8")
+GROUP_DIAGNOSTICS_DELAY = 5
 
 
 class GroupRole(IntEnum):
@@ -70,6 +75,7 @@ class FrontierPlayer(Player):
         self.radio_name = name
         self.renderer_id = normalize_udn(renderer_id) if renderer_id else None
         self._renderer: DmrDevice | None = None
+        self._group_diagnostics_task = f"frontier_group_diagnostics_{self.player_id}"
         self.group_id: str | None = None
         self.group_role: int | None = None
         self._attr_name = name
@@ -100,6 +106,8 @@ class FrontierPlayer(Player):
     async def on_unload(self) -> None:
         """Close the radio client when the protocol is detached."""
         await super().on_unload()
+        self.mass.cancel_timer(self._group_diagnostics_task)
+        self.mass.cancel_task(self._group_diagnostics_task)
         self._renderer = None
         await self.api.close()
         self.frontier.update_groups()
@@ -244,6 +252,14 @@ class FrontierPlayer(Player):
         self._attr_elapsed_time = 0
         self._attr_elapsed_time_last_updated = time.time()
         self.update_state()
+        if self.group_role == GroupRole.SERVER and self.group_id:
+            self.mass.call_later(
+                GROUP_DIAGNOSTICS_DELAY,
+                self._log_group_playback,
+                renderer,
+                self.group_id,
+                task_id=self._group_diagnostics_task,
+            )
 
     async def set_members(
         self,
@@ -280,6 +296,49 @@ class FrontierPlayer(Player):
         else:
             self._attr_supported_features.discard(PlayerFeature.SET_MEMBERS)
             self._attr_can_group_with.clear()
+
+    async def _log_group_playback(self, renderer: DmrDevice, group_id: str) -> None:
+        """Log whether the leader can distribute audio and members can receive it."""
+        if renderer is not self._renderer:
+            return
+
+        async def read(radio: FrontierPlayer, node: Endpoint[int]) -> int | str | None:
+            try:
+                return await radio.api.get(node)
+            except FSApiError as err:
+                return type(err).__name__
+
+        async def client_status(radio: FrontierPlayer) -> str:
+            status = await read(radio, GROUP_CLIENT_STATUS)
+            label = {"0": "connected", "1": "synchronizing", "2": "ready to stream"}.get(
+                str(status), status
+            )
+            return f"{radio.radio_name}: {label}"
+
+        members = [
+            radio
+            for radio in self.frontier.players
+            if isinstance(radio, FrontierPlayer)
+            and radio is not self
+            and radio.group_id == group_id
+            and radio.group_role == GroupRole.CLIENT
+        ]
+        client_results = await asyncio.gather(*(client_status(radio) for radio in members))
+        streamable = await read(self, GROUP_STREAMABLE)
+        server_status = await read(self, GROUP_SERVER_STATUS)
+        if renderer is not self._renderer:
+            return
+        label = {"0": "starting", "1": "presentable", "2": "unpresentable"}.get(
+            str(server_status), server_status
+        )
+        self.logger.info(
+            "Frontier group playback on %s (%s): streamable=%s, server=%s, clients=%s",
+            self.radio_name,
+            self.name,
+            {"0": "no", "1": "yes"}.get(str(streamable), streamable),
+            label,
+            ", ".join(client_results) or "none detected",
+        )
 
     async def _poll_renderer(self) -> bool:
         """Read playback state from the renderer handling the current stream."""

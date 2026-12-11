@@ -1,0 +1,11 @@
+{
+  "config_entries": {
+    "pin": {
+      "label": "Network remote PIN",
+      "description": "The PIN configured on your Frontier radios for UNDOK."
+    }
+  },
+  "manifest": {
+    "description": "Discover Frontier Silicon radios and their existing UNDOK multiroom groups."
+  }
+}

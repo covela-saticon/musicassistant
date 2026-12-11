@@ -1,5 +1,9 @@
 {
   "config_entries": {
+    "replace_pause_with_stop": {
+      "label": "Replace Pause with Stop",
+      "description": "Stops playback instead of pausing on radios that cannot reliably pause and resume a stream."
+    },
     "pin": {
       "label": "Network remote PIN",
       "description": "The PIN configured on your Frontier radios for UNDOK."

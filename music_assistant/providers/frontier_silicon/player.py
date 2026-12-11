@@ -13,7 +13,13 @@ from afsapi.models import PlayState
 from afsapi.nodes import Endpoint
 from async_upnp_client.exceptions import UpnpError
 from async_upnp_client.profiles.dlna import DmrDevice, TransportState
-from music_assistant_models.enums import IdentifierType, PlaybackState, PlayerFeature
+from music_assistant_models.config_entries import ConfigEntry
+from music_assistant_models.enums import (
+    ConfigEntryType,
+    IdentifierType,
+    PlaybackState,
+    PlayerFeature,
+)
 from music_assistant_models.errors import PlayerCommandFailed, PlayerUnavailableError
 from music_assistant_models.player import DeviceInfo
 
@@ -25,6 +31,8 @@ if TYPE_CHECKING:
     from music_assistant_models.player import PlayerMedia
 
     from .provider import FrontierProvider
+
+CONF_REPLACE_PAUSE_WITH_STOP = "replace_pause_with_stop"
 
 DMR_UUID = Endpoint[str]("netRemote.sys.info.dmruuid", "c8_array")
 GROUP_STATE = Endpoint[int]("netRemote.multiroom.group.state", "u8")
@@ -174,8 +182,22 @@ class FrontierPlayer(Player):
         self._attr_current_media = None
         self.update_state()
 
+    async def get_config_entries(self) -> list[ConfigEntry]:
+        """Expose compatibility settings for Frontier playback."""
+        return [
+            ConfigEntry(
+                key=CONF_REPLACE_PAUSE_WITH_STOP,
+                type=ConfigEntryType.BOOLEAN,
+                default_value=False,
+                advanced=True,
+            ),
+        ]
+
     async def pause(self) -> None:
-        """Pause playback on the radio."""
+        """Pause playback, optionally using Stop for legacy renderers."""
+        if self.get_config_value(CONF_REPLACE_PAUSE_WITH_STOP, False) is True:
+            await self.stop()
+            return
         if self._renderer is not None:
             await self._renderer.async_pause()
         else:

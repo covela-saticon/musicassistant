@@ -14,8 +14,10 @@ from music_assistant.providers.frontier_silicon import player as player_module
 from music_assistant.providers.frontier_silicon.player import FrontierPlayer, GroupRole
 
 
+@pytest.mark.parametrize("replace_pause", [False, True])
 async def test_play_media_targets_the_group_leaders_renderer(
     monkeypatch: pytest.MonkeyPatch,
+    replace_pause: bool,
 ) -> None:
     """Resolve the stream for the leader and send it to the matching DLNA renderer."""
     provider = MagicMock()
@@ -50,9 +52,20 @@ async def test_play_media_targets_the_group_leaders_renderer(
     assert radio.playback_state == PlaybackState.PLAYING
     assert radio.elapsed_time == 15
 
+    original_get_value = radio.config.get_value
+    monkeypatch.setattr(
+        radio.config,
+        "get_value",
+        lambda key, default=None: (
+            replace_pause if key == "replace_pause_with_stop" else original_get_value(key, default)
+        ),
+    )
     await radio.pause()
-    await radio.stop()
-    renderer.async_pause.assert_awaited_once()
+    if replace_pause:
+        renderer.async_pause.assert_not_awaited()
+    else:
+        renderer.async_pause.assert_awaited_once()
+        await radio.stop()
     renderer.async_stop.assert_awaited_once()
     api.pause.assert_not_awaited()
     api.stop.assert_not_awaited()

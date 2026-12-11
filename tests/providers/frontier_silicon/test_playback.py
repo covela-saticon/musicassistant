@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from afsapi.api import AFSAPI
+from music_assistant_models.enums import PlayerFeature
 from music_assistant_models.errors import PlayerCommandFailed
 from music_assistant_models.player import PlayerMedia
 
@@ -29,6 +30,7 @@ async def test_play_media_targets_the_group_leaders_renderer(
         provider, "leader", api, "http://leader/device", "Kitchen", "uuid:LEADER-RENDERER"
     )
     radio.group_role = GroupRole.SERVER
+    assert PlayerFeature.PLAY_MEDIA in radio.supported_features
     media = PlayerMedia(uri="library://track/1", title="Example")
 
     await radio.play_media(media)

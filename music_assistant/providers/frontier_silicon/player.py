@@ -67,6 +67,7 @@ class FrontierPlayer(PlayerProtocol):
         self._attr_needs_poll = True
         self._attr_poll_interval = 10
         self._attr_supported_features = {
+            PlayerFeature.PLAY_MEDIA,
             PlayerFeature.POWER,
             PlayerFeature.PAUSE,
             PlayerFeature.VOLUME_SET,

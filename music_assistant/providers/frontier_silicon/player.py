@@ -216,9 +216,10 @@ class FrontierPlayer(Player):
             raise PlayerCommandFailed("No DLNA renderer was discovered for this Frontier radio")
         url = await self.mass.streams.resolve_stream_url(self.player_id, media)
         stream_media = replace(media, uri=url)
-        if urlsplit(url).path.startswith("/flow/"):
+        is_flow_stream = urlsplit(url).path.startswith("/flow/")
+        if is_flow_stream:
             stream_media = replace(stream_media, media_type=MediaType.FLOW_STREAM)
-        metadata = create_didl_metadata(stream_media, url)
+        metadata = create_didl_metadata(stream_media, url, supports_seek=not is_flow_stream)
 
         if self._attr_powered is False:
             await self.api.set_power(True)

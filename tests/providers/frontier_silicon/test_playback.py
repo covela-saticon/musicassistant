@@ -54,6 +54,8 @@ async def test_play_media_targets_the_group_leaders_renderer(
     metadata = renderer.async_set_transport_uri.await_args.args[2]
     assert ('duration="00:03:00"' in metadata) is not flow
     assert ("object.item.audioItem.audioBroadcast" in metadata) is flow
+    assert ("DLNA.ORG_OP=00" in metadata) is flow
+    assert ("DLNA.ORG_OP=01" in metadata) is not flow
     assert radio.current_media is not None
     assert radio.current_media.uri == url
     renderer.async_play.assert_awaited_once()

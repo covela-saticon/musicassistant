@@ -1,0 +1,202 @@
+"""Frontier radio controls and DLNA stream delivery."""
+
+from __future__ import annotations
+
+import time
+from contextlib import suppress
+from enum import IntEnum
+from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
+
+from afsapi.exceptions import FSApiError, FSNodeBlockedError, FSNotImplementedError
+from afsapi.models import PlayState
+from afsapi.nodes import Endpoint
+from async_upnp_client.profiles.dlna import DmrDevice
+from music_assistant_models.enums import IdentifierType, PlaybackState, PlayerFeature
+from music_assistant_models.errors import PlayerCommandFailed, PlayerUnavailableError
+from music_assistant_models.player import DeviceInfo
+
+from music_assistant.helpers.upnp import create_didl_metadata
+from music_assistant.models.player_protocol import PlayerProtocol
+
+if TYPE_CHECKING:
+    from afsapi.api import AFSAPI
+    from music_assistant_models.player import PlayerMedia
+
+    from .provider import FrontierProvider
+
+DMR_UUID = Endpoint[str]("netRemote.sys.info.dmruuid", "c8_array")
+GROUP_STATE = Endpoint[int]("netRemote.multiroom.group.state", "u8")
+GROUP_ID = Endpoint[str]("netRemote.multiroom.group.id", "c8_array")
+GROUP_NAME = Endpoint[str]("netRemote.multiroom.group.name", "c8_array")
+
+
+class GroupRole(IntEnum):
+    """Frontier's native multiroom roles."""
+
+    CLIENT = 1
+    SERVER = 2
+
+
+class FrontierPlayer(PlayerProtocol):
+    """A Frontier radio, or the playback target for the group it leads."""
+
+    def __init__(
+        self,
+        provider: FrontierProvider,
+        protocol_id: str,
+        api: AFSAPI,
+        location: str,
+        name: str,
+        renderer_id: str | None,
+    ) -> None:
+        """Initialize a discovered radio."""
+        super().__init__(provider, protocol_id)
+        self.frontier = provider
+        self.api = api
+        self.location = location
+        self.radio_name = name
+        self.renderer_id = normalize_udn(renderer_id) if renderer_id else None
+        self.group_id: str | None = None
+        self.group_role: int | None = None
+        self._attr_name = name
+        self._attr_device_info = DeviceInfo(model="Smart Radio", manufacturer="Frontier Silicon")
+        self._attr_device_info.ip_address = urlsplit(location).hostname
+        if self.renderer_id:
+            self._attr_device_info.add_identifier(IdentifierType.UUID, self.renderer_id)
+        self._attr_needs_poll = True
+        self._attr_poll_interval = 10
+        self._attr_supported_features = {
+            PlayerFeature.POWER,
+            PlayerFeature.PAUSE,
+            PlayerFeature.VOLUME_SET,
+            PlayerFeature.VOLUME_MUTE,
+        }
+
+    async def reconnect(self, api: AFSAPI, location: str, renderer_id: str | None) -> None:
+        """Replace the connection after an address change."""
+        old_api = self.api
+        self.api = api
+        self.location = location
+        self.renderer_id = normalize_udn(renderer_id) if renderer_id else None
+        self._attr_device_info.ip_address = urlsplit(location).hostname
+        await old_api.close()
+
+    async def on_detach(self) -> None:
+        """Close the radio client when the protocol is detached."""
+        await super().on_detach()
+        await self.api.close()
+        self.frontier.update_groups()
+
+    def set_group_members(self, members: list[str]) -> bool:
+        """Set the native group membership and indicate whether it changed."""
+        if members == self._attr_group_members:
+            return False
+        self._attr_group_members = members
+        return True
+
+    async def poll(self) -> None:
+        """Refresh radio controls and native UNDOK group membership."""
+        try:
+            self._attr_powered = await self.api.get_power()
+            await self._poll_group()
+            volume = await self.api.get_volume()
+            steps = await self.api.get_volume_steps()
+            if volume is not None and steps:
+                self._attr_volume_level = round(100 * volume / steps)
+            self._attr_volume_muted = await self.api.get_mute()
+            state = None
+            if self._attr_powered:
+                with suppress(FSNotImplementedError, FSNodeBlockedError):
+                    state = await self.api.get_play_status()
+                if self._attr_current_media:
+                    with suppress(FSNotImplementedError, FSNodeBlockedError):
+                        if (position := await self.api.get_play_position()) is not None:
+                            self._attr_elapsed_time = position / 1000
+                            self._attr_elapsed_time_last_updated = time.time()
+            self._attr_playback_state = {
+                PlayState.PLAYING: PlaybackState.PLAYING,
+                PlayState.BUFFERING: PlaybackState.PLAYING,
+                PlayState.REBUFFERING: PlaybackState.PLAYING,
+                PlayState.PAUSED: PlaybackState.PAUSED,
+            }.get(state, PlaybackState.IDLE)
+        except FSApiError as err:
+            self._attr_available = False
+            self.frontier.update_groups()
+            self.update_state()
+            raise PlayerUnavailableError from err
+        self._attr_available = True
+        self.frontier.update_groups()
+        self.update_state()
+
+    async def power(self, powered: bool) -> None:
+        """Switch the radio on or off."""
+        await self.api.set_power(powered)
+
+    async def volume_set(self, volume_level: int) -> None:
+        """Set volume as a percentage of the radio's hardware scale."""
+        if not (steps := await self.api.get_volume_steps()):
+            raise PlayerCommandFailed("The Frontier radio did not report its volume range")
+        await self.api.set_volume(round(volume_level * steps / 100))
+
+    async def volume_mute(self, muted: bool) -> None:
+        """Mute or unmute the radio."""
+        await self.api.set_mute(muted)
+
+    async def play(self) -> None:
+        """Resume playback on the radio."""
+        await self.api.play()
+
+    async def stop(self) -> None:
+        """Stop playback on the radio."""
+        await self.api.stop()
+        self._attr_playback_state = PlaybackState.IDLE
+        self._attr_current_media = None
+        self.update_state()
+
+    async def pause(self) -> None:
+        """Pause playback on the radio."""
+        await self.api.pause()
+
+    async def play_media(self, media: PlayerMedia) -> None:
+        """Send a Music Assistant stream to the radio's UPnP renderer."""
+        if self.group_role == GroupRole.CLIENT:
+            raise PlayerCommandFailed("Select the Frontier group leader to start playback")
+        if not self.renderer_id or not (
+            location := self.frontier.renderer_urls.get(self.renderer_id)
+        ):
+            raise PlayerCommandFailed("No DLNA renderer was discovered for this Frontier radio")
+        await self.api.set_power(True)
+        device = await self.frontier.upnp_factory.async_create_device(location)
+        renderer = DmrDevice(device, None)
+        url = await self.mass.streams.resolve_stream_url(self.protocol_id, media)
+        metadata = create_didl_metadata(
+            media, url, self.mass.streams.stream_url_serves_as_file(url)
+        )
+        await renderer.async_set_transport_uri(url, media.title or media.uri, metadata)
+        await renderer.async_wait_for_can_play(10)
+        await renderer.async_play()
+        self._attr_current_media = media
+        self._attr_playback_state = PlaybackState.PLAYING
+        self._attr_elapsed_time = 0
+        self._attr_elapsed_time_last_updated = time.time()
+        self.update_state()
+
+    async def _poll_group(self) -> None:
+        """Read the radio's current group role, ID and display name."""
+        role = group_id = None
+        name = self.radio_name
+        with suppress(FSNotImplementedError, FSNodeBlockedError):
+            role = await self.api.get(GROUP_STATE)
+            if role in (GroupRole.CLIENT, GroupRole.SERVER):
+                group_id = await self.api.get(GROUP_ID)
+                if group_id and role == GroupRole.SERVER:
+                    name = await self.api.get(GROUP_NAME) or name
+        self.group_role = role
+        self.group_id = group_id
+        self._attr_name = name
+
+
+def normalize_udn(value: str) -> str:
+    """Normalize Frontier's renderer UUID and the SSDP UDN to the same key."""
+    return value.strip().lower().removeprefix("uuid:")

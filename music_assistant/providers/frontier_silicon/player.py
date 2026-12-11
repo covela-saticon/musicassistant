@@ -87,6 +87,11 @@ class FrontierPlayer(Player):
             PlayerFeature.VOLUME_MUTE,
         }
 
+    @property
+    def default_output_protocol_domain(self) -> str | None:
+        """Prefer the standard DLNA output for an existing UNDOK group."""
+        return "dlna" if self.group_role == GroupRole.SERVER and self.group_id else None
+
     async def reconnect(self, api: AFSAPI, location: str, renderer_id: str | None) -> None:
         """Replace the connection after an address change."""
         old_api = self.api
@@ -273,6 +278,10 @@ class FrontierPlayer(Player):
         self.group_role = role
         self.group_id = group_id
         self._attr_name = name
+        if group_id and role == GroupRole.SERVER:
+            self._attr_supported_features.discard(PlayerFeature.PLAY_MEDIA)
+        else:
+            self._attr_supported_features.add(PlayerFeature.PLAY_MEDIA)
         if group_id and role in (GroupRole.CLIENT, GroupRole.SERVER):
             self._attr_supported_features.add(PlayerFeature.SET_MEMBERS)
             self._attr_can_group_with = {self.provider_id}

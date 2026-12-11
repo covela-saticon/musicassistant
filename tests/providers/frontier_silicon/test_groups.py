@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, call
 import pytest
 from afsapi.api import AFSAPI
 from afsapi.exceptions import FSNodeBlockedError, FSNotImplementedError
+from music_assistant_models.enums import PlayerFeature
 from music_assistant_models.errors import PlayerCommandFailed
 
 from music_assistant.providers.frontier_silicon.player import (
@@ -70,6 +71,8 @@ async def test_existing_groups_follow_undok_changes(monkeypatch: pytest.MonkeyPa
         "Downstairs",
         "kitchen",
     )
+    assert leader.default_output_protocol_domain == "dlna"
+    assert PlayerFeature.PLAY_MEDIA not in leader.supported_features
     assert standalone.available
     assert not standalone.group_members
 
@@ -85,6 +88,8 @@ async def test_existing_groups_follow_undok_changes(monkeypatch: pytest.MonkeyPa
     assert not leader.group_members
     assert client.synced_to is None
     assert leader.name == "kitchen"
+    assert leader.default_output_protocol_domain is None
+    assert PlayerFeature.PLAY_MEDIA in leader.supported_features
 
 
 @pytest.mark.parametrize("already_grouped", [False, True])

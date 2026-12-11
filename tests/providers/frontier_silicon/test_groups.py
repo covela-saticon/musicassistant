@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from afsapi.api import AFSAPI
-from afsapi.exceptions import FSNotImplementedError
+from afsapi.exceptions import FSNodeBlockedError, FSNotImplementedError
 from music_assistant_models.errors import PlayerCommandFailed
 
 from music_assistant.providers.frontier_silicon.player import (
@@ -33,7 +33,10 @@ def _radio(provider: FrontierProvider, name: str, values: dict[str, Any]) -> Fro
     def get_node(endpoint: Any) -> Any:
         if endpoint.path not in values:
             raise FSNotImplementedError
-        return values[endpoint.path]
+        value = values[endpoint.path]
+        if isinstance(value, Exception):
+            raise value
+        return value
 
     api.get.side_effect = get_node
     return FrontierPlayer(provider, name, api, "http://radio/device", name, None)
@@ -69,6 +72,10 @@ async def test_existing_groups_follow_undok_changes(monkeypatch: pytest.MonkeyPa
     )
     assert standalone.available
     assert not standalone.group_members
+
+    leader_values[GROUP_STATE.path] = FSNodeBlockedError()
+    await leader.poll()
+    assert leader.group_members == ["kitchen", "living-room"]
 
     client_values[GROUP_STATE.path] = 0
     leader_values[GROUP_STATE.path] = 0

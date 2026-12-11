@@ -6,7 +6,7 @@ import pytest
 from afsapi.api import AFSAPI
 from afsapi.exceptions import FSConnectionError
 from async_upnp_client.profiles.dlna import TransportState
-from music_assistant_models.enums import PlaybackState, PlayerFeature
+from music_assistant_models.enums import MediaType, PlaybackState, PlayerFeature
 from music_assistant_models.errors import PlayerCommandFailed
 from music_assistant_models.player import PlayerMedia
 
@@ -15,16 +15,19 @@ from music_assistant.providers.frontier_silicon.player import FrontierPlayer, Gr
 
 
 @pytest.mark.parametrize("replace_pause", [False, True])
+@pytest.mark.parametrize("flow", [False, True])
 async def test_play_media_targets_the_group_leaders_renderer(
     monkeypatch: pytest.MonkeyPatch,
     replace_pause: bool,
+    flow: bool,
 ) -> None:
     """Resolve the stream for the leader and send it to the matching DLNA renderer."""
     provider = MagicMock()
     location = "http://leader:8080/renderer"
     provider.renderer_urls = {"leader-renderer": location}
     provider.upnp_factory.async_create_device = AsyncMock()
-    url = "http://music-assistant:8097/test.mp3"
+    path = "flow" if flow else "single"
+    url = f"http://music-assistant:8097/{path}/test.mp3"
     provider.mass.streams.resolve_stream_url = AsyncMock(return_value=url)
     provider.mass.streams.stream_url_serves_as_file.return_value = False
     renderer = AsyncMock()
@@ -35,13 +38,24 @@ async def test_play_media_targets_the_group_leaders_renderer(
     )
     radio.group_role = GroupRole.SERVER
     assert PlayerFeature.PLAY_MEDIA in radio.supported_features
-    media = PlayerMedia(uri="library://track/1", title="Example")
+    media = PlayerMedia(
+        uri="library://track/1",
+        title="Example",
+        media_type=MediaType.TRACK,
+        duration=180,
+        queue_item_id="item",
+    )
 
     await radio.play_media(media)
 
     provider.mass.streams.resolve_stream_url.assert_awaited_once_with("leader", media)
     provider.upnp_factory.async_create_device.assert_awaited_once_with(location)
     assert renderer.async_set_transport_uri.await_args.args[:2] == (url, "Example")
+    metadata = renderer.async_set_transport_uri.await_args.args[2]
+    assert ('duration="00:03:00"' in metadata) is not flow
+    assert ("object.item.audioItem.audioBroadcast" in metadata) is flow
+    assert radio.current_media is not None
+    assert radio.current_media.uri == url
     renderer.async_play.assert_awaited_once()
 
     api.get_power.side_effect = FSConnectionError

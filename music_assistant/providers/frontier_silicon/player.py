@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from contextlib import suppress
+from dataclasses import replace
 from enum import IntEnum
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -17,6 +18,7 @@ from music_assistant_models.config_entries import ConfigEntry
 from music_assistant_models.enums import (
     ConfigEntryType,
     IdentifierType,
+    MediaType,
     PlaybackState,
     PlayerFeature,
 )
@@ -112,9 +114,10 @@ class FrontierPlayer(Player):
     async def poll(self) -> None:
         """Refresh radio controls and native UNDOK group membership."""
         renderer_online = await self._poll_renderer()
+        with suppress(FSApiError):
+            await self.refresh_group()
         try:
             self._attr_powered = await self.api.get_power()
-            await self.refresh_group()
             volume = await self.api.get_volume()
             steps = await self.api.get_volume_steps()
             if volume is not None and steps:
@@ -211,17 +214,31 @@ class FrontierPlayer(Player):
             location := self.frontier.renderer_urls.get(self.renderer_id)
         ):
             raise PlayerCommandFailed("No DLNA renderer was discovered for this Frontier radio")
+        url = await self.mass.streams.resolve_stream_url(self.player_id, media)
+        stream_media = replace(media, uri=url)
+        if urlsplit(url).path.startswith("/flow/"):
+            stream_media = replace(stream_media, media_type=MediaType.FLOW_STREAM)
+        metadata = create_didl_metadata(stream_media, url)
+
         if self._attr_powered is False:
             await self.api.set_power(True)
         device = await self.frontier.upnp_factory.async_create_device(location)
         renderer = DmrDevice(device, None)
-        url = await self.mass.streams.resolve_stream_url(self.player_id, media)
-        metadata = create_didl_metadata(media, url)
+        if (previous := self._renderer) is not None and previous.can_stop:
+            await previous.async_stop()
+            self._renderer = None
         await renderer.async_set_transport_uri(url, media.title or media.uri, metadata)
         await renderer.async_wait_for_can_play(10)
         await renderer.async_play()
         self._renderer = renderer
-        self._attr_current_media = media
+        self._attr_current_media = stream_media
+        self.logger.debug(
+            "Started Frontier stream on %s (group %s, %d known members, %s)",
+            self.radio_name,
+            self.group_id,
+            len(self.group_members),
+            stream_media.media_type,
+        )
         self._attr_playback_state = PlaybackState.PLAYING
         self._attr_elapsed_time = 0
         self._attr_elapsed_time_last_updated = time.time()
@@ -237,13 +254,21 @@ class FrontierPlayer(Player):
 
     async def refresh_group(self) -> None:
         """Read the radio's current group role, ID and display name."""
-        role = group_id = None
+        group_id = None
         name = self.radio_name
-        with suppress(FSNotImplementedError, FSNodeBlockedError):
+        try:
             role = await self.api.get(GROUP_STATE)
-            if role in (GroupRole.CLIENT, GroupRole.SERVER):
-                group_id = await self.api.get(GROUP_ID)
-                if group_id and role == GroupRole.SERVER:
+        except FSNotImplementedError:
+            role = None
+        except FSNodeBlockedError:
+            return
+
+        if role in (GroupRole.CLIENT, GroupRole.SERVER):
+            group_id = await self.api.get(GROUP_ID)
+            if group_id and role == GroupRole.SERVER:
+                if group_id == self.group_id:
+                    name = self.name or name
+                with suppress(FSNotImplementedError, FSNodeBlockedError):
                     name = await self.api.get(GROUP_NAME) or name
         self.group_role = role
         self.group_id = group_id

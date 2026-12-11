@@ -35,6 +35,7 @@ GROUP_NAME = Endpoint[str]("netRemote.multiroom.group.name", "c8_array")
 class GroupRole(IntEnum):
     """Frontier's native multiroom roles."""
 
+    NONE = 0
     CLIENT = 1
     SERVER = 2
 
@@ -105,7 +106,7 @@ class FrontierPlayer(Player):
         renderer_online = await self._poll_renderer()
         try:
             self._attr_powered = await self.api.get_power()
-            await self._poll_group()
+            await self.refresh_group()
             volume = await self.api.get_volume()
             steps = await self.api.get_volume_steps()
             if volume is not None and steps:
@@ -204,6 +205,34 @@ class FrontierPlayer(Player):
         self._attr_elapsed_time_last_updated = time.time()
         self.update_state()
 
+    async def set_members(
+        self,
+        player_ids_to_add: list[str] | None = None,
+        player_ids_to_remove: list[str] | None = None,
+    ) -> None:
+        """Change the native UNDOK group led by this radio."""
+        await self.frontier.change_group(self, player_ids_to_add or [], player_ids_to_remove or [])
+
+    async def refresh_group(self) -> None:
+        """Read the radio's current group role, ID and display name."""
+        role = group_id = None
+        name = self.radio_name
+        with suppress(FSNotImplementedError, FSNodeBlockedError):
+            role = await self.api.get(GROUP_STATE)
+            if role in (GroupRole.CLIENT, GroupRole.SERVER):
+                group_id = await self.api.get(GROUP_ID)
+                if group_id and role == GroupRole.SERVER:
+                    name = await self.api.get(GROUP_NAME) or name
+        self.group_role = role
+        self.group_id = group_id
+        self._attr_name = name
+        if role in (GroupRole.NONE, GroupRole.CLIENT, GroupRole.SERVER):
+            self._attr_supported_features.add(PlayerFeature.SET_MEMBERS)
+            self._attr_can_group_with = {self.provider_id}
+        else:
+            self._attr_supported_features.discard(PlayerFeature.SET_MEMBERS)
+            self._attr_can_group_with.clear()
+
     async def _poll_renderer(self) -> bool:
         """Read playback state from the renderer handling the current stream."""
         if (renderer := self._renderer) is None:
@@ -227,20 +256,6 @@ class FrontierPlayer(Player):
             self._attr_elapsed_time = position
             self._attr_elapsed_time_last_updated = time.time()
         return True
-
-    async def _poll_group(self) -> None:
-        """Read the radio's current group role, ID and display name."""
-        role = group_id = None
-        name = self.radio_name
-        with suppress(FSNotImplementedError, FSNodeBlockedError):
-            role = await self.api.get(GROUP_STATE)
-            if role in (GroupRole.CLIENT, GroupRole.SERVER):
-                group_id = await self.api.get(GROUP_ID)
-                if group_id and role == GroupRole.SERVER:
-                    name = await self.api.get(GROUP_NAME) or name
-        self.group_role = role
-        self.group_id = group_id
-        self._attr_name = name
 
 
 def normalize_udn(value: str) -> str:

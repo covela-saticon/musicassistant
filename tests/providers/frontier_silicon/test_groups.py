@@ -1,10 +1,13 @@
 """Tests for native UNDOK group detection."""
 
-from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import AsyncMock, MagicMock
+import asyncio
+from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock, call
 
+import pytest
 from afsapi.api import AFSAPI
 from afsapi.exceptions import FSNotImplementedError
+from music_assistant_models.errors import PlayerCommandFailed
 
 from music_assistant.providers.frontier_silicon.player import (
     GROUP_ID,
@@ -13,10 +16,13 @@ from music_assistant.providers.frontier_silicon.player import (
     FrontierPlayer,
     GroupRole,
 )
-from music_assistant.providers.frontier_silicon.provider import FrontierProvider
-
-if TYPE_CHECKING:
-    import pytest
+from music_assistant.providers.frontier_silicon.provider import (
+    GROUP_ADD,
+    GROUP_CREATE,
+    GROUP_DESTROY,
+    GROUP_REMOVE,
+    FrontierProvider,
+)
 
 
 def _radio(provider: FrontierProvider, name: str, values: dict[str, Any]) -> FrontierPlayer:
@@ -74,3 +80,62 @@ async def test_existing_groups_follow_undok_changes(monkeypatch: pytest.MonkeyPa
     assert not leader.group_members
     assert client.synced_to is None
     assert leader.name == "kitchen"
+
+
+@pytest.mark.parametrize("reject_client", [False, True])
+async def test_create_group_on_radio(monkeypatch: pytest.MonkeyPatch, reject_client: bool) -> None:
+    """Create and populate a native group, undoing it if the client addition fails."""
+    monkeypatch.setattr(FrontierPlayer, "update_state", MagicMock())
+    provider = cast("Any", FrontierProvider.__new__(FrontierProvider))
+    provider.mass = MagicMock()
+    provider.config = MagicMock(instance_id="frontier")
+    provider.logger = MagicMock()
+    provider._group_lock = asyncio.Lock()
+
+    leader_values = {GROUP_STATE.path: GroupRole.NONE}
+    client_values = {GROUP_STATE.path: GroupRole.NONE}
+    leader = _radio(provider, "frontier_radio-a", leader_values)
+    client = _radio(provider, "frontier_radio-b", client_values)
+    players = {radio.player_id: radio for radio in (leader, client)}
+    provider.mass.players.get_player.side_effect = players.get
+    provider.mass.players.iter_players.side_effect = lambda **_: iter(players.values())
+
+    def apply_command(endpoint: Any, value: str | int) -> bool:
+        if endpoint == GROUP_CREATE:
+            leader_values.update(
+                {GROUP_STATE.path: GroupRole.SERVER, GROUP_ID.path: "1", GROUP_NAME.path: value}
+            )
+        elif endpoint == GROUP_ADD:
+            if reject_client:
+                return False
+            client_values.update({GROUP_STATE.path: GroupRole.CLIENT, GROUP_ID.path: "1"})
+        elif endpoint == GROUP_REMOVE:
+            client_values[GROUP_STATE.path] = GroupRole.NONE
+        elif endpoint == GROUP_DESTROY:
+            leader_values[GROUP_STATE.path] = GroupRole.NONE
+        return True
+
+    set_command = cast("AsyncMock", leader.api.set)
+    set_command.side_effect = apply_command
+    if reject_client:
+        with pytest.raises(PlayerCommandFailed, match="addClient"):
+            await provider.create_group_player("Downstairs", list(players))
+        assert set_command.await_args_list == [
+            call(GROUP_CREATE, "Downstairs"),
+            call(GROUP_ADD, "RADIO-B"),
+            call(GROUP_DESTROY, 1),
+        ]
+        assert leader.group_role == GroupRole.NONE
+        assert not leader.group_members
+        return
+
+    assert await provider.create_group_player("Downstairs", list(players)) is leader
+    assert set_command.await_args_list == [
+        call(GROUP_CREATE, "Downstairs"),
+        call(GROUP_ADD, "RADIO-B"),
+    ]
+    assert leader.group_members == list(players)
+    assert leader.name == "Downstairs"
+    await leader.set_members(player_ids_to_remove=[client.player_id])
+    set_command.assert_awaited_with(GROUP_REMOVE, "RADIO-B")
+    assert not leader.group_members

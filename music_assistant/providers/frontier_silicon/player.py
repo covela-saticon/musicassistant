@@ -248,7 +248,7 @@ class FrontierPlayer(Player):
         self.group_role = role
         self.group_id = group_id
         self._attr_name = name
-        if role in (GroupRole.NONE, GroupRole.CLIENT, GroupRole.SERVER):
+        if group_id and role in (GroupRole.CLIENT, GroupRole.SERVER):
             self._attr_supported_features.add(PlayerFeature.SET_MEMBERS)
             self._attr_can_group_with = {self.provider_id}
         else:

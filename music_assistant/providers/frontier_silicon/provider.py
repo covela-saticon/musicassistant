@@ -26,10 +26,8 @@ if TYPE_CHECKING:
 RENDERER_TARGET = "urn:schemas-upnp-org:device:MediaRenderer:1"
 
 
-GROUP_CREATE = Endpoint[str]("netRemote.multiroom.group.create", "c8_array")
 GROUP_ADD = Endpoint[str]("netRemote.multiroom.group.addClient", "c8_array")
 GROUP_REMOVE = Endpoint[str]("netRemote.multiroom.group.removeClient", "c8_array")
-GROUP_DESTROY = Endpoint[int]("netRemote.multiroom.group.destroy", "u8")
 
 
 class FrontierProvider(PlayerProvider):
@@ -78,26 +76,11 @@ class FrontierProvider(PlayerProvider):
             for udn, location in list(self._locations.items()):
                 await self._discover_radio(udn, location)
 
-    async def create_group_player(
-        self, name: str, members: list[str], dynamic: bool = True
-    ) -> FrontierPlayer:
-        """Create a named UNDOK group with the first selected radio as leader."""
-        del dynamic  # Hardware groups always allow their members to change.
-        members = list(dict.fromkeys(members))
-        if not name.strip() or len(members) < 2:
-            raise PlayerCommandFailed("Enter a group name and select at least two Frontier radios")
-        leader_id, *client_ids = members
-        leader = self._get_group_radio(leader_id)
-        await self.change_group(leader, client_ids, [], name=name.strip())
-        return leader
-
     async def change_group(
         self,
         leader: FrontierPlayer,
         add: list[str],
         remove: list[str],
-        *,
-        name: str | None = None,
     ) -> None:
         """Apply group commands to the hardware and refresh the observed topology."""
         async with self._group_lock:
@@ -106,38 +89,25 @@ class FrontierProvider(PlayerProvider):
             affected = list(dict.fromkeys([leader, *additions, *removals]))
             if len(set(additions) & set(removals)) or leader in additions or leader in removals:
                 raise PlayerCommandFailed("Select distinct Frontier radios for the group")
-            created = False
-            completed = False
             try:
                 for radio in affected:
                     await radio.refresh_group()
-                if leader.group_role not in (GroupRole.NONE, GroupRole.SERVER):
-                    raise PlayerCommandFailed("This Frontier radio cannot lead a group")
-                if name is not None and leader.group_role != GroupRole.NONE:
-                    raise PlayerCommandFailed("Choose an ungrouped Frontier radio as group leader")
+                if leader.group_role != GroupRole.SERVER or not leader.group_id:
+                    raise PlayerCommandFailed("Create the group in UNDOK first")
                 if any(
                     radio.group_role != GroupRole.NONE and not self._is_group_client(leader, radio)
                     for radio in additions
                 ):
                     raise PlayerCommandFailed("Select ungrouped radios or members of this group")
-                if leader.group_role == GroupRole.NONE and additions:
-                    await self._set_group_node(leader, GROUP_CREATE, name or leader.radio_name)
-                    created = True
                 for radio in removals:
                     if self._is_group_client(leader, radio):
                         await self._set_group_node(leader, GROUP_REMOVE, self._group_udn(radio))
                 for radio in additions:
                     if not self._is_group_client(leader, radio):
                         await self._set_group_node(leader, GROUP_ADD, self._group_udn(radio))
-                completed = True
             except FSApiError as err:
                 raise PlayerCommandFailed(f"Frontier group command failed: {err}") from err
             finally:
-                if created and not completed:
-                    try:
-                        await self._set_group_node(leader, GROUP_DESTROY, 1)
-                    except FSApiError, PlayerCommandFailed:
-                        self.logger.warning("Could not undo incomplete Frontier group creation")
                 await self._refresh_affected_groups(affected)
 
     def update_groups(self) -> None:
@@ -193,9 +163,7 @@ class FrontierProvider(PlayerProvider):
         return radio.player_id.removeprefix("frontier_").upper()
 
     @staticmethod
-    async def _set_group_node[T: (str, int)](
-        leader: FrontierPlayer, node: Endpoint[T], value: T
-    ) -> None:
+    async def _set_group_node(leader: FrontierPlayer, node: Endpoint[str], value: str) -> None:
         if not await leader.api.set(node, value):
             raise PlayerCommandFailed(f"Frontier radio rejected {node.path}")
 

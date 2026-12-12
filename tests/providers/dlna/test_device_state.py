@@ -8,11 +8,12 @@ import time
 from collections.abc import Coroutine
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from async_upnp_client.profiles.dlna import TransportState
 from music_assistant_models.enums import PlaybackState, PlayerFeature
+from music_assistant_models.player import PlayerMedia
 
 from music_assistant.providers.dlna.player import DLNAPlayer
 from tests.common import MockProvider
@@ -364,6 +365,108 @@ async def test_transport_command_reads_the_new_state_back(
     assert player.current_media is not None
     assert player.current_media.title == "New Title"
     assert player.elapsed_time == 83.0
+
+
+@pytest.mark.parametrize(
+    ("command", "stops_on_pause", "state_before", "state_after", "expected"),
+    [
+        ("stop", False, TransportState.PLAYING, TransportState.STOPPED, PlaybackState.IDLE),
+        (
+            "pause",
+            False,
+            TransportState.PLAYING,
+            TransportState.PAUSED_PLAYBACK,
+            PlaybackState.PAUSED,
+        ),
+        ("pause", True, TransportState.PLAYING, TransportState.STOPPED, PlaybackState.IDLE),
+        (
+            "play",
+            False,
+            TransportState.PAUSED_PLAYBACK,
+            TransportState.PLAYING,
+            PlaybackState.PLAYING,
+        ),
+    ],
+)
+async def test_play_pause_and_stop_read_the_new_state_back(
+    command: str,
+    stops_on_pause: bool,
+    state_before: TransportState,
+    state_after: TransportState,
+    expected: PlaybackState,
+) -> None:
+    """
+    A subscribed device that sends no event for a play, pause or stop still reports its new state.
+
+    :param command: The command sent to the player.
+    :param stops_on_pause: Whether the player stops for a pause.
+    :param state_before: The transport state of the device before the command.
+    :param state_after: The transport state the command leaves the device in.
+    :param expected: The playback state the player reports after the command.
+    """
+    device = _mock_device(
+        transport_state=state_before,
+        can_stop=True,
+        can_pause=True,
+        async_stop=AsyncMock(),
+        async_pause=AsyncMock(),
+        async_play=AsyncMock(),
+    )
+
+    async def _async_update(do_ping: bool = True) -> None:
+        """Answer the poll like a subscribed device, which only reads its transport state on a ping."""
+        if do_ping:
+            device.transport_state = state_after
+
+    device.async_update = _async_update
+    player = _player(device)
+    await player.set_dynamic_attributes()
+    scheduled: list[tuple[float, Any]] = []
+
+    def _call_later(delay: float, target: Any, *_args: Any, **_kwargs: Any) -> None:
+        # the base player also schedules synchronous media callbacks, which are not polls
+        if inspect.iscoroutinefunction(target):
+            scheduled.append((delay, target))
+
+    player.mass.call_later = _call_later  # type: ignore[method-assign,assignment]
+
+    with patch.object(player.config, "get_value", return_value=stops_on_pause):
+        await getattr(player, command)()
+    assert scheduled
+    for delay, target in scheduled:
+        assert delay < player.poll_interval
+        await target()
+
+    assert player.playback_state == expected
+
+
+async def test_new_media_calls_off_the_state_read_back_of_the_command_before() -> None:
+    """A state read back after a stop does not show the renderer idle while it starts new media."""
+    device = _mock_device(
+        can_stop=True,
+        async_stop=AsyncMock(),
+        async_set_transport_uri=AsyncMock(),
+        async_wait_for_can_play=AsyncMock(),
+        async_play=AsyncMock(),
+    )
+    player = _player(device)
+    url = "http://192.168.1.2:8097/test.mp3"
+    media = PlayerMedia(uri=url)
+    with (
+        patch.object(player.mass, "call_later") as schedule,
+        patch.object(player.mass, "cancel_timer") as cancel,
+        patch.object(player.mass.streams, "resolve_stream_url", AsyncMock(return_value=url)),
+    ):
+        await player.play_media(media)
+
+    refresh_ids = [
+        entry.kwargs["task_id"]
+        for entry in schedule.call_args_list
+        if entry.args[1] == player._refresh_state
+    ]
+    assert len(refresh_ids) == 2
+    cancel.assert_has_calls([call(task_id) for task_id in refresh_ids])
+    device.async_play.assert_awaited_once()
 
 
 async def test_pending_refresh_does_not_reconnect_an_unloaded_player() -> None:

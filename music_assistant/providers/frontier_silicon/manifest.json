@@ -5,7 +5,7 @@
   "description": "Discover Frontier Silicon radios and their existing UNDOK multiroom groups.",
   "stage": "experimental",
   "codeowners": ["@music-assistant"],
-  "requirements": ["afsapi==1.0.3", "async-upnp-client==0.48.0"],
+  "requirements": ["afsapi==1.0.3", "async-upnp-client==0.49.0"],
   "upnp_discovery": [
     "urn:schemas-frontier-silicon-com:undok:fsapi:1",
     "urn:schemas-frontier-silicon-com:invalid:fsapi:1",

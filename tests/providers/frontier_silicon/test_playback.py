@@ -4,6 +4,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from afsapi.api import AFSAPI
+from afsapi.exceptions import FSConnectionError
+from async_upnp_client.profiles.dlna import TransportState
+from music_assistant_models.enums import PlaybackState, PlayerFeature
 from music_assistant_models.errors import PlayerCommandFailed
 from music_assistant_models.player import PlayerMedia
 
@@ -28,6 +31,7 @@ async def test_play_media_targets_the_group_leaders_renderer(
         provider, "leader", api, "http://leader/device", "Kitchen", "uuid:LEADER-RENDERER"
     )
     radio.group_role = GroupRole.SERVER
+    assert PlayerFeature.PLAY_MEDIA in radio.supported_features
     media = PlayerMedia(uri="library://track/1", title="Example")
 
     await radio.play_media(media)
@@ -35,7 +39,25 @@ async def test_play_media_targets_the_group_leaders_renderer(
     provider.mass.streams.resolve_stream_url.assert_awaited_once_with("leader", media)
     provider.upnp_factory.async_create_device.assert_awaited_once_with(location)
     assert renderer.async_set_transport_uri.await_args.args[:2] == (url, "Example")
+    assert "DLNA.ORG_OP=00;" in renderer.async_set_transport_uri.await_args.args[2]
+    renderer.async_wait_for_can_play.assert_awaited_once_with(10)
     renderer.async_play.assert_awaited_once()
+    renderer.async_stop.assert_not_awaited()
+
+    api.get_power.side_effect = FSConnectionError
+    renderer.transport_state = TransportState.PLAYING
+    renderer.media_position = 15
+    await radio.poll()
+    assert radio.available
+    assert radio.playback_state == PlaybackState.PLAYING
+    assert radio.elapsed_time == 15
+
+    await radio.pause()
+    await radio.stop()
+    renderer.async_pause.assert_awaited_once()
+    renderer.async_stop.assert_awaited_once()
+    api.pause.assert_not_awaited()
+    api.stop.assert_not_awaited()
 
     radio.group_role = GroupRole.CLIENT
     with pytest.raises(PlayerCommandFailed, match="group leader"):

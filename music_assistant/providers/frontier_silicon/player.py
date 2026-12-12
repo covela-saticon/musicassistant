@@ -11,7 +11,8 @@ from urllib.parse import urlsplit
 from afsapi.exceptions import FSApiError, FSNodeBlockedError, FSNotImplementedError
 from afsapi.models import PlayState
 from afsapi.nodes import Endpoint
-from async_upnp_client.profiles.dlna import DmrDevice
+from async_upnp_client.exceptions import UpnpError
+from async_upnp_client.profiles.dlna import DmrDevice, TransportState
 from music_assistant_models.enums import IdentifierType, PlaybackState, PlayerFeature
 from music_assistant_models.errors import PlayerCommandFailed, PlayerUnavailableError
 from music_assistant_models.player import DeviceInfo
@@ -57,6 +58,7 @@ class FrontierPlayer(Player):
         self.location = location
         self.radio_name = name
         self.renderer_id = normalize_udn(renderer_id) if renderer_id else None
+        self._renderer: DmrDevice | None = None
         self.group_id: str | None = None
         self.group_role: int | None = None
         self._attr_name = name
@@ -67,6 +69,7 @@ class FrontierPlayer(Player):
         self._attr_needs_poll = True
         self._attr_poll_interval = 10
         self._attr_supported_features = {
+            PlayerFeature.PLAY_MEDIA,
             PlayerFeature.POWER,
             PlayerFeature.PAUSE,
             PlayerFeature.VOLUME_SET,
@@ -80,11 +83,13 @@ class FrontierPlayer(Player):
         self.location = location
         self.renderer_id = normalize_udn(renderer_id) if renderer_id else None
         self._attr_device_info.ip_address = urlsplit(location).hostname
+        self._renderer = None
         await old_api.close()
 
     async def on_unload(self) -> None:
         """Close the radio client when the player is unloaded."""
         await super().on_unload()
+        self._renderer = None
         await self.api.close()
         self.frontier.update_groups()
 
@@ -97,6 +102,7 @@ class FrontierPlayer(Player):
 
     async def poll(self) -> None:
         """Refresh radio controls and native UNDOK group membership."""
+        renderer_online = await self._poll_renderer()
         try:
             self._attr_powered = await self.api.get_power()
             await self._poll_group()
@@ -105,6 +111,11 @@ class FrontierPlayer(Player):
             if volume is not None and steps:
                 self._attr_volume_level = round(100 * volume / steps)
             self._attr_volume_muted = await self.api.get_mute()
+            if renderer_online:
+                self._attr_available = True
+                self.frontier.update_groups()
+                self.update_state()
+                return
             state = None
             if self._attr_powered:
                 with suppress(FSNotImplementedError, FSNodeBlockedError):
@@ -121,10 +132,11 @@ class FrontierPlayer(Player):
                 PlayState.PAUSED: PlaybackState.PAUSED,
             }.get(state, PlaybackState.IDLE)
         except FSApiError as err:
-            self._attr_available = False
-            self.frontier.update_groups()
-            self.update_state()
-            raise PlayerUnavailableError from err
+            if not renderer_online:
+                self._attr_available = False
+                self.frontier.update_groups()
+                self.update_state()
+                raise PlayerUnavailableError from err
         self._attr_available = True
         self.frontier.update_groups()
         self.update_state()
@@ -145,18 +157,28 @@ class FrontierPlayer(Player):
 
     async def play(self) -> None:
         """Resume playback on the radio."""
-        await self.api.play()
+        if self._renderer is not None:
+            await self._renderer.async_play()
+        else:
+            await self.api.play()
 
     async def stop(self) -> None:
         """Stop playback on the radio."""
-        await self.api.stop()
+        if self._renderer is not None:
+            await self._renderer.async_stop()
+            self._renderer = None
+        else:
+            await self.api.stop()
         self._attr_playback_state = PlaybackState.IDLE
         self._attr_current_media = None
         self.update_state()
 
     async def pause(self) -> None:
         """Pause playback on the radio."""
-        await self.api.pause()
+        if self._renderer is not None:
+            await self._renderer.async_pause()
+        else:
+            await self.api.pause()
 
     async def play_media(self, media: PlayerMedia) -> None:
         """Send a Music Assistant stream to the radio's UPnP renderer."""
@@ -166,19 +188,46 @@ class FrontierPlayer(Player):
             location := self.frontier.renderer_urls.get(self.renderer_id)
         ):
             raise PlayerCommandFailed("No DLNA renderer was discovered for this Frontier radio")
-        await self.api.set_power(True)
+        if self._attr_powered is False:
+            await self.api.set_power(True)
         device = await self.frontier.upnp_factory.async_create_device(location)
         renderer = DmrDevice(device, None)
         url = await self.mass.streams.resolve_stream_url(self.player_id, media)
-        metadata = create_didl_metadata(media, url)
+        # Stable serves these URLs as streams without byte-range support.
+        metadata = create_didl_metadata(media, url, supports_byte_ranges=False)
         await renderer.async_set_transport_uri(url, media.title or media.uri, metadata)
         await renderer.async_wait_for_can_play(10)
         await renderer.async_play()
+        self._renderer = renderer
         self._attr_current_media = media
         self._attr_playback_state = PlaybackState.PLAYING
         self._attr_elapsed_time = 0
         self._attr_elapsed_time_last_updated = time.time()
         self.update_state()
+
+    async def _poll_renderer(self) -> bool:
+        """Read playback state from the renderer handling the current stream."""
+        if (renderer := self._renderer) is None:
+            return False
+        try:
+            await renderer.async_update(do_ping=True)
+        except UpnpError as err:
+            self.logger.debug("Could not read Frontier DLNA transport: %s", err)
+            return False
+        state = renderer.transport_state
+        if state is None:
+            return False
+        if renderer is not self._renderer:
+            return False
+        self._attr_playback_state = {
+            TransportState.PLAYING: PlaybackState.PLAYING,
+            TransportState.TRANSITIONING: PlaybackState.PLAYING,
+            TransportState.PAUSED_PLAYBACK: PlaybackState.PAUSED,
+        }.get(state, PlaybackState.IDLE)
+        if (position := renderer.media_position) is not None:
+            self._attr_elapsed_time = position
+            self._attr_elapsed_time_last_updated = time.time()
+        return True
 
     async def _poll_group(self) -> None:
         """Read the radio's current group role, ID and display name."""

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from contextlib import suppress
+from dataclasses import replace
 from enum import IntEnum
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -171,9 +172,12 @@ class FrontierPlayer(PlayerProtocol):
         device = await self.frontier.upnp_factory.async_create_device(location)
         renderer = DmrDevice(device, None)
         url = await self.mass.streams.resolve_stream_url(self.protocol_id, media)
-        metadata = create_didl_metadata(
-            media, url, self.mass.streams.stream_url_serves_as_file(url)
+        metadata_media = (
+            replace(media, stream_duration=None)
+            if urlsplit(url).path.startswith("/flow/")
+            else media
         )
+        metadata = create_didl_metadata(metadata_media, url, served_as_file=False)
         await renderer.async_set_transport_uri(url, media.title or media.uri, metadata)
         await renderer.async_wait_for_can_play(10)
         await renderer.async_play()

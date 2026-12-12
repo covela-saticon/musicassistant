@@ -38,6 +38,8 @@ async def test_play_media_targets_the_group_leaders_renderer(
     provider.mass.streams.resolve_stream_url.assert_awaited_once_with("leader", media)
     provider.upnp_factory.async_create_device.assert_awaited_once_with(location)
     assert renderer.async_set_transport_uri.await_args.args[:2] == (url, "Example")
+    assert "DLNA.ORG_OP=00" in renderer.async_set_transport_uri.await_args.args[2]
+    api.set_power.assert_awaited_once_with(True)
     renderer.async_play.assert_awaited_once()
 
     radio.group_role = GroupRole.CLIENT

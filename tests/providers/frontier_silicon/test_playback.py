@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from afsapi.api import AFSAPI
 from afsapi.exceptions import FSConnectionError
-from async_upnp_client.profiles.dlna import TransportState
+from async_upnp_client.profiles.dlna import PlayMode, TransportState
 from music_assistant_models.enums import PlaybackState, PlayerFeature
 from music_assistant_models.errors import PlayerCommandFailed
 from music_assistant_models.player import PlayerMedia
@@ -39,7 +39,16 @@ async def test_play_media_targets_the_group_leaders_renderer(
     provider.mass.streams.resolve_stream_url.assert_awaited_once_with("leader", media)
     provider.upnp_factory.async_create_device.assert_awaited_once_with(location)
     assert renderer.async_set_transport_uri.await_args.args[:2] == (url, "Example")
-    assert "DLNA.ORG_OP=00;" in renderer.async_set_transport_uri.await_args.args[2]
+    assert 'protocolInfo="http-get:*:audio/mpeg:*"' in (
+        renderer.async_set_transport_uri.await_args.args[2]
+    )
+    renderer.async_set_play_mode.assert_awaited_once_with(PlayMode.NORMAL)
+    assert [call[0] for call in renderer.mock_calls][:4] == [
+        "async_set_transport_uri",
+        "async_set_play_mode",
+        "async_wait_for_can_play",
+        "async_play",
+    ]
     renderer.async_wait_for_can_play.assert_awaited_once_with(10)
     renderer.async_play.assert_awaited_once()
     renderer.async_stop.assert_not_awaited()

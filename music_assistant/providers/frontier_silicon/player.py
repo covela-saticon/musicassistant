@@ -12,7 +12,7 @@ from afsapi.exceptions import FSApiError, FSNodeBlockedError, FSNotImplementedEr
 from afsapi.models import PlayState
 from afsapi.nodes import Endpoint
 from async_upnp_client.exceptions import UpnpError
-from async_upnp_client.profiles.dlna import DmrDevice, TransportState
+from async_upnp_client.profiles.dlna import DmrDevice, PlayMode, TransportState
 from music_assistant_models.enums import IdentifierType, PlaybackState, PlayerFeature
 from music_assistant_models.errors import PlayerCommandFailed, PlayerUnavailableError
 from music_assistant_models.player import DeviceInfo
@@ -194,8 +194,16 @@ class FrontierPlayer(Player):
         renderer = DmrDevice(device, None)
         url = await self.mass.streams.resolve_stream_url(self.player_id, media)
         # Stable serves these URLs as streams without byte-range support.
-        metadata = create_didl_metadata(media, url, supports_byte_ranges=False)
+        is_group_leader = self.group_role == GroupRole.SERVER
+        metadata = create_didl_metadata(
+            media, url, supports_byte_ranges=False, include_dlna_flags=not is_group_leader
+        )
         await renderer.async_set_transport_uri(url, media.title or media.uri, metadata)
+        if is_group_leader:
+            try:
+                await renderer.async_set_play_mode(PlayMode.NORMAL)
+            except UpnpError as err:
+                self.logger.debug("Could not set UNDOK group playback mode to NORMAL: %s", err)
         await renderer.async_wait_for_can_play(10)
         await renderer.async_play()
         self._renderer = renderer

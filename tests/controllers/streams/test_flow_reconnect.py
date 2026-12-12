@@ -237,3 +237,21 @@ async def test_a_lost_flow_stream_is_found_again_after_its_response_ended(
         "queue-1", "session-1"
     )
     controller.audio.select_flow_pcm_format.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("source_depth", "expected_depth"), [(16, 16), (24, 32)])
+async def test_frontier_group_keeps_sixteen_bit_sources_at_sixteen_bits(
+    monkeypatch: pytest.MonkeyPatch, source_depth: int, expected_depth: int
+) -> None:
+    """The internal mixing depth does not raise a 16-bit Frontier group's output."""
+    controller, request = _reconnect(monkeypatch, range_start=None)
+    controller.mass.players.get_player.return_value.provider.domain = "frontier_silicon"
+    item = controller.mass.player_queues.get_item.return_value
+    item.streamdetails.audio_format.bit_depth = source_depth
+
+    with pytest.raises(_OutputPlanRequested):
+        await controller.serve_queue_flow_stream(request)
+
+    assert (
+        controller.audio.get_output_format.await_args.kwargs["content_bit_depth"] == expected_depth
+    )

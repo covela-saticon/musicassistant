@@ -1326,21 +1326,11 @@ class StreamsController(CoreController):
         )
 
         # work out output format/details
-        output_bit_depth = flow_pcm_format.bit_depth
-        if (
-            player.provider.domain == "frontier_silicon"
-            and len(player.state.group_members) > 1
-            and (details := start_queue_item.streamdetails) is not None
-            and 0 < details.audio_format.bit_depth <= 16
-        ):
-            # Keep 16-bit sources at 16 bit even when the mixer uses 32-bit float PCM.
-            output_bit_depth = min(output_bit_depth, 16)
-
         output_format = await self.audio.get_output_format(
             output_format_str=request.match_info["fmt"],
             player=player,
             content_sample_rate=flow_pcm_format.sample_rate,
-            content_bit_depth=output_bit_depth,
+            content_bit_depth=flow_pcm_format.bit_depth,
             media_type=start_queue_item.media_type,
         )
         # work out ICY metadata support

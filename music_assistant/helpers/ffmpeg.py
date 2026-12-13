@@ -802,9 +802,8 @@ def get_ffmpeg_args(  # noqa: PLR0915
             "wav",
         ]
     elif output_format.content_type == ContentType.FLAC:
-        # level 0 for the fastest encoding, but it sizes the block by time. That gives
-        # 1152 samples at 44.1kHz where libFLAC uses 4096 from -5 up, so 3.5x the frame
-        # headers and CRCs for the same audio: 22% more to encode, 43% more to decode.
+        # Diagnostic compatibility build: let FFmpeg choose the FLAC block size at
+        # compression level 0, as the 2.10.16 stable server does.
         sample_fmt = "s32" if output_format.bit_depth > 16 else "s16"
         output_args += [
             "-sample_fmt",
@@ -815,8 +814,6 @@ def get_ffmpeg_args(  # noqa: PLR0915
             "flac",
             "-compression_level",
             "0",
-            "-frame_size",
-            "4096",
         ]
     elif (
         output_format.content_type == ContentType.MP4

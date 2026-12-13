@@ -359,36 +359,18 @@ def _output_args(args: list[str]) -> list[str]:
     return args[args.index("-i") + 2 :]
 
 
-def test_flac_keeps_its_block_size_at_a_high_sample_rate() -> None:
-    """The pin is on the sample count, so a 96kHz stream is not left on ffmpeg's 2304."""
+@pytest.mark.parametrize("sample_rate", [44100, 48000, 96000])
+def test_flac_uses_stable_encoder_block_size(sample_rate: int) -> None:
+    """Let the FLAC encoder select the block size, as in the stable server."""
     args = _output_args(
         get_ffmpeg_args(
-            input_format=AudioFormat(content_type=ContentType.PCM_S16LE, sample_rate=96000),
-            output_format=AudioFormat(content_type=ContentType.FLAC, sample_rate=96000),
+            input_format=AudioFormat(content_type=ContentType.PCM_S16LE, sample_rate=sample_rate),
+            output_format=AudioFormat(content_type=ContentType.FLAC, sample_rate=sample_rate),
             filter_params=[],
         )
     )
 
-    assert args[args.index("-frame_size") + 1] == "4096"
-
-
-def test_flac_output_uses_the_block_size_real_files_carry() -> None:
-    """
-    FLAC output is pinned to a 4096 sample block, whatever the sample rate.
-
-    Compression level 0, which we use for encoding speed, otherwise sizes the block by
-    time: 1152 samples at 44.1kHz. That is three and a half times as many frame headers
-    and CRCs for the same audio, which costs on both the encode and the decode.
-    """
-    args = _output_args(
-        get_ffmpeg_args(
-            input_format=AudioFormat(content_type=ContentType.PCM_S16LE, sample_rate=44100),
-            output_format=AudioFormat(content_type=ContentType.FLAC, sample_rate=44100),
-            filter_params=[],
-        )
-    )
-
-    assert args[args.index("-frame_size") + 1] == "4096"
+    assert "-frame_size" not in args
 
 
 @pytest.mark.parametrize(
@@ -408,8 +390,6 @@ def test_flac_output_uses_the_block_size_real_files_carry() -> None:
                 "flac",
                 "-compression_level",
                 "0",
-                "-frame_size",
-                "4096",
             ],
         ),
     ],

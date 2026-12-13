@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, TypedDict
 from unittest.mock import patch
 
 import pytest
@@ -93,13 +93,17 @@ async def test_ugp_stream_is_paced_by_the_kind_of_its_source(pacing: PacingProfi
     async def audio_source() -> AsyncGenerator[bytes]:
         yield b"\x00" * 16
 
+    class PacingArgs(TypedDict, total=False):
+        pacing: PacingProfile
+
+    pacing_args: PacingArgs = {} if pacing is None else {"pacing": pacing}
     stream = UGPStream(
         audio_source=audio_source(),
         audio_format=pcm_format,
         base_pcm_format=pcm_format,
         queue_id="q",
         session_id="s",
-        **({} if pacing is None else {"pacing": pacing}),
+        **pacing_args,
     )
     with patch(
         "music_assistant.providers.universal_group.ugp_stream.get_ffmpeg_stream",

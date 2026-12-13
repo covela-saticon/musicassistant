@@ -59,6 +59,8 @@ class UGPStream:
         queue_id: str | None,
         session_id: str | None,
         pacing: PacingProfile = PacingProfile.BUFFERED,
+        *,
+        shared_output_format: AudioFormat | None = None,
     ) -> None:
         """
         Initialize UGP Stream.
@@ -69,6 +71,7 @@ class UGPStream:
         :param queue_id: The queue the audio comes from, if any.
         :param session_id: The playback session the audio belongs to, if any.
         :param pacing: The kind of source the audio comes from.
+        :param shared_output_format: Common group output quality, or None for continuous audio.
         """
         self.audio_source = audio_source
         self.input_format = audio_format
@@ -76,6 +79,7 @@ class UGPStream:
         self.queue_id = queue_id
         self.session_id = session_id
         self.pacing = pacing
+        self.shared_output_format = shared_output_format
         self.subscribers: list[_Subscriber] = []
         self._task: asyncio.Task[None] | None = None
         self._done: asyncio.Event = asyncio.Event()

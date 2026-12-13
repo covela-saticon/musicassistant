@@ -33,9 +33,8 @@ MEMBER_WAIT_SECONDS: Final[float] = 5.0
 # Seconds of audio in each chunk the stream of a group hands to its members.
 STREAM_CHUNK_SECONDS: Final[float] = 0.1
 
-# Sample rate of the PCM the group shares with its members. UGP is a heterogeneous-protocol
-# compatibility group, not a hi-res delivery path; each member's encoder converts it to the
-# rates that member plays.
+# Compatibility sample rate of continuous, live and unknown-format streams. Track-by-track
+# playback negotiates the common sample rate for the shared PCM instead.
 UGP_SAMPLE_RATE: Final[int] = 44100
 
 # The codecs a member can fetch the stream of the group in, one route each: those a playback

@@ -32,15 +32,17 @@ from propcache import under_cached_property as cached_property
 from music_assistant.constants import (
     CONF_DYNAMIC_GROUP_MEMBERS,
     CONF_GROUP_MEMBERS,
+    CONF_PLAYBACK_METHOD,
     CONF_POWER_CONTROL,
     DEFAULT_STREAM_HEADERS,
     DLNA_CONTENT_FEATURES_REALTIME,
     PlaybackMethod,
 )
 from music_assistant.controllers.players.constants import PlayerLockPurpose
+from music_assistant.controllers.streams.audio import bit_depth_of_source
 from music_assistant.controllers.streams.audio_processing import get_media_session_id
 from music_assistant.controllers.streams.constants import pacing_profile
-from music_assistant.helpers.audio import get_mime_type
+from music_assistant.helpers.audio import get_bit_rate, get_mime_type
 from music_assistant.helpers.config_entries import PLAYBACK_TARGET_TYPES
 from music_assistant.helpers.util import TaskManager
 from music_assistant.models.player import DeviceInfo, PlayerMedia
@@ -124,8 +126,8 @@ class UniversalGroupPlayer(PlayerProtocol):
 
     @property
     def playback_methods(self) -> set[PlaybackMethod]:
-        """Return the playback methods, without track by track: its members get one stream."""
-        return super().playback_methods - {PlaybackMethod.TRACK_BY_TRACK}
+        """Return the group playback methods: continuous or source-rate per track."""
+        return {PlaybackMethod.CONTINUOUS, PlaybackMethod.TRACK_BY_TRACK}
 
     @property
     def supported_features(self) -> set[PlayerFeature]:
@@ -207,6 +209,17 @@ class UniversalGroupPlayer(PlayerProtocol):
         return [
             # add universal group specific entries
             CONFIG_ENTRY_UGP_NOTE,
+            ConfigEntry(
+                key=CONF_PLAYBACK_METHOD,
+                type=ConfigEntryType.STRING,
+                options=[
+                    ConfigValueOption(PlaybackMethod.CONTINUOUS.value),
+                    ConfigValueOption(PlaybackMethod.TRACK_BY_TRACK.value),
+                ],
+                default_value=PlaybackMethod.CONTINUOUS.value,
+                category="protocol_generic",
+                requires_reload=True,
+            ),
             ConfigEntry(
                 key=CONF_GROUP_MEMBERS,
                 type=ConfigEntryType.STRING,
@@ -304,31 +317,35 @@ class UniversalGroupPlayer(PlayerProtocol):
         :param media: The media to play.
         :raises PlayerUnavailableError: When none of the members can play right now.
         """
+        # Keep temporary membership changes across the separate streams of a track-by-track
+        # session, rather than rebuilding the group at every item boundary.
+        member_ids = (
+            self._attr_group_members
+            if self.is_dynamic and not self.flow_mode and self.is_active_session
+            else self._attr_static_group_members
+        )
         # a display or lighting member follows the playback of the group but cannot play it
-        if not any(member.type in PLAYBACK_TARGET_TYPES for member in self._playable_members()):
+        if not any(
+            member.type in PLAYBACK_TARGET_TYPES for member in self._playable_members(member_ids)
+        ):
             raise PlayerUnavailableError(
                 f"None of the members of {self.display_name} can play right now",
                 translation_key="no_member_can_play",
                 translation_owner=self.translation_owner,
                 translation_args=[self.display_name],
             )
+        # Choose one format from the intersection of all members before changing playback.
+        pivot_format, shared_output_format = self._stream_format(media, member_ids)
+
         # form on play: cancel any pending idle-grace release, then capture the
         # configured members and free them of any conflicting prior allegiance.
         self._cancel_idle_grace_timer()
-        await self._capture_members()
+        await self._capture_members(member_ids)
 
         if self.stream and not self.stream.done:
             # stop any existing stream first
             await self.stream.stop()
 
-        # internal PCM pivot for the multiplexer: F32 at the rate of the group, which each
-        # member's encoder converts to that member's own format
-        pivot_format = AudioFormat(
-            content_type=ContentType.PCM_F32LE,
-            sample_rate=UGP_SAMPLE_RATE,
-            bit_depth=32,
-            channels=2,
-        )
         audio_source = self.mass.streams.get_stream(media, pivot_format, self.protocol_id)
         self.stream = UGPStream(
             audio_source=audio_source,
@@ -337,6 +354,7 @@ class UniversalGroupPlayer(PlayerProtocol):
             queue_id=media.source_id,
             session_id=get_media_session_id(media),
             pacing=pacing_profile(media.media_type),
+            shared_output_format=shared_output_format,
         )
 
         # set the state optimistically
@@ -398,6 +416,17 @@ class UniversalGroupPlayer(PlayerProtocol):
             return None
         if not self.stream or self.stream.done:
             raise AudioError(f"There is no active stream for {self.display_name}")
+        if not self.flow_mode and self.stream.session_id != media.queue_session_id:
+            raise AudioError(f"The stream of {self.display_name} has been replaced")
+        if (
+            not self.flow_mode
+            and (shared := self.stream.shared_output_format) is not None
+            and (
+                pcm_format.sample_rate != shared.sample_rate
+                or pcm_format.bit_depth != shared.bit_depth
+            )
+        ):
+            raise AudioError("The requested PCM format differs from the shared group quality")
         member = self._member_name(dict(parse_qsl(urlparse(media.uri).query)).get("player_id"))
         if self.stream.base_pcm_format == pcm_format:
             # no conversion needed
@@ -418,8 +447,14 @@ class UniversalGroupPlayer(PlayerProtocol):
         route = f"/ugp/{self.protocol_id}."
         if not media.uri or route not in media.uri:
             return None
-        # the stream of the group is one response without a length
-        codec = protocol.deliverable_codec(protocol.output_codec, (Delivery.STREAM,))
+        # In smart mode the group, not the rendering protocol, decides the output quality.
+        if not self.flow_mode and self.stream and (shared := self.stream.shared_output_format):
+            if not self._supports_shared_format(protocol, shared):
+                raise AudioError("The output protocol cannot play the shared group format")
+            codec = shared.content_type
+        else:
+            # the stream of the group is one response without a length
+            codec = protocol.deliverable_codec(protocol.output_codec, (Delivery.STREAM,))
         if codec not in UGP_STREAM_CODECS:
             # a codec the group has no route for, such as ALAC
             return media.uri
@@ -487,6 +522,14 @@ class UniversalGroupPlayer(PlayerProtocol):
                 )
             child_player = self.mass.players.get_player(player_id, True)
             assert child_player  # for type checking
+            if (
+                not self.flow_mode
+                and self.stream
+                and not self.stream.done
+                and (shared := self.stream.shared_output_format)
+                and not self._supports_shared_format(self._rendering_protocol(child_player), shared)
+            ):
+                raise AudioError("The new member cannot play the current shared group quality")
             if child_player.synced_to:
                 # This is player is part of a syncgroup - ungroup it first
                 await self.mass.players._detach_member(child_player)
@@ -615,11 +658,19 @@ class UniversalGroupPlayer(PlayerProtocol):
         """
         assert self.stream is not None  # for type checking
         group_player_id = self._group_player.player_id
+        codec = (
+            self.stream.shared_output_format.content_type
+            if not self.flow_mode and self.stream.shared_output_format
+            else ContentType.MP3
+        )
+        url = (
+            f"{self.mass.streams.base_url}/ugp/{self.protocol_id}.{codec.value}"
+            f"?player_id={member.player_id}"
+        )
+        if not self.flow_mode and self.stream.session_id:
+            url += f"&session_id={self.stream.session_id}"
         return PlayerMedia(
-            uri=(
-                f"{self.mass.streams.base_url}/ugp/{self.protocol_id}.{ContentType.MP3.value}"
-                f"?player_id={member.player_id}"
-            ),
+            uri=url,
             media_type=MediaType.FLOW_STREAM,
             title=self.display_name,
             source_id=group_player_id,
@@ -663,7 +714,7 @@ class UniversalGroupPlayer(PlayerProtocol):
         async with self.mass.players.get_player_lock(player_id, PlayerLockPurpose.PLAYBACK):
             await self.mass.players._handle_play_media(player_id, media)
 
-    async def _capture_members(self) -> None:
+    async def _capture_members(self, member_ids: list[str] | None = None) -> None:
         """
         Resolve collisions and prepare the configured members for grouping.
 
@@ -672,9 +723,12 @@ class UniversalGroupPlayer(PlayerProtocol):
         that are currently captured by another group / sync session, and
         leaves the group ready for playback. Idempotent: safe to call on an
         already-prepared group.
+
+        :param member_ids: Effective members to retain, or None to use the static set.
         """
-        # rebuild the effective member list from the configured static set
-        self._attr_group_members = [member.player_id for member in self._playable_members()]
+        self._attr_group_members = [
+            member.player_id for member in self._playable_members(member_ids)
+        ]
         # the members below are those the group player publishes, which may still lack one
         # the group let go of during its last play
         self.update_state()
@@ -724,11 +778,11 @@ class UniversalGroupPlayer(PlayerProtocol):
                 with suppress(PlayerUnavailableError):
                     await self.mass.players.cmd_power(member.player_id, True)
 
-    def _playable_members(self) -> list[Player]:
-        """Return the configured members that can be played to right now."""
+    def _playable_members(self, member_ids: list[str] | None = None) -> list[Player]:
+        """Return the requested or configured members that can be played to right now."""
         return [
             member
-            for member_id in self._attr_static_group_members
+            for member_id in (self._attr_static_group_members if member_ids is None else member_ids)
             if (member := self.mass.players.get_player(member_id))
             and member.available
             and not member.offline_by_power_control
@@ -752,8 +806,22 @@ class UniversalGroupPlayer(PlayerProtocol):
             playback_state = prev_state
         elif self.stream is not None and self.stream.done:
             # no member plays the end of the stream any more
-            self.stream = None
-            self._release_members()
+            stream, self.stream = self.stream, None
+            if (
+                self.is_dynamic
+                and not self.flow_mode
+                and self._attr_current_media
+                and (queue_id := self._attr_current_media.source_id)
+                and (item_id := self._attr_current_media.queue_item_id)
+                and stream.session_id
+                and self.mass.streams.served_to_end(queue_id, stream.session_id, item_id)
+                and self.mass.player_queues.get_next_item(queue_id, item_id)
+            ):
+                # The queue advances after the group reports idle. Preserve its dynamic
+                # members until the next track starts, or release them on grace expiry.
+                self._schedule_idle_grace_timer()
+            else:
+                self._release_members()
         elif (
             prev_state in (PlaybackState.PLAYING, PlaybackState.PAUSED)
             and self.stream is not None
@@ -872,6 +940,110 @@ class UniversalGroupPlayer(PlayerProtocol):
             self._release_members()
         self._set_attributes()
 
+    def _rendering_protocol(self, member: Player) -> PlayerProtocol:
+        """Determine the actual output protocol before negotiating a new group stream."""
+        if member.playback_state in (PlaybackState.PLAYING, PlaybackState.PAUSED) and (
+            protocol := member.resolve_output_protocol()
+        ):
+            return protocol
+        return self.mass.players._select_best_output_protocol(member)[0]
+
+    @staticmethod
+    def _supported_stream_pairs(
+        protocol: PlayerProtocol, codec: ContentType
+    ) -> set[tuple[int, int]]:
+        """Return the supported stereo stream format pairs of a rendering protocol."""
+        if not any(fmt.codec == codec for fmt in protocol.playable_formats):
+            return set()
+        if Delivery.STREAM not in protocol.deliveries_for(codec):
+            return set()
+        pairs = set(protocol.get_supported_sample_rates(codec))
+        if codec in (ContentType.MP3, ContentType.AAC):
+            pairs = {(rate, depth) for rate, depth in pairs if rate <= 48000 and depth == 16}
+        elif codec == ContentType.FLAC:
+            # The streaming FLAC encoder uses s16 or s32 (24-bit encoded samples).
+            pairs = {(rate, depth) for rate, depth in pairs if depth in (16, 24)}
+        return pairs
+
+    @classmethod
+    def _supports_shared_format(cls, protocol: PlayerProtocol, fmt: AudioFormat) -> bool:
+        """Return whether a protocol can fetch the selected common group format."""
+        return (fmt.sample_rate, fmt.bit_depth) in cls._supported_stream_pairs(
+            protocol, fmt.content_type
+        )
+
+    def _stream_format(
+        self, media: PlayerMedia, member_ids: list[str] | None = None
+    ) -> tuple[AudioFormat, AudioFormat | None]:
+        """
+        Pick one common stream format from the source quality and the members' capabilities.
+
+        :param media: The media the group is asked to play.
+        :param member_ids: Effective members to play to, or None for the static members.
+        """
+        rate, depth = UGP_SAMPLE_RATE, 16
+        shared_format = None
+        if not self.flow_mode:
+            if (
+                media.media_type
+                in (MediaType.TRACK, MediaType.PODCAST_EPISODE, MediaType.AUDIOBOOK)
+                and media.source_id
+                and media.queue_item_id
+                and (item := self.mass.player_queues.get_item(media.source_id, media.queue_item_id))
+                and item.streamdetails
+                and 8000 <= item.streamdetails.audio_format.sample_rate <= 384000
+            ):
+                rate = item.streamdetails.audio_format.sample_rate
+                source_depth = bit_depth_of_source(item.streamdetails)
+                depth = 16 if source_depth <= 16 else 24 if source_depth <= 24 else 32
+
+            protocols = [
+                self._rendering_protocol(member)
+                for member in self._playable_members(member_ids)
+                if member.type in PLAYBACK_TARGET_TYPES
+            ]
+            # Lossless first, then source rate/depth (nearest lower, otherwise lowest).
+            # Only prefer FLAC over WAV as a tie-breaker: WAV may support a higher rate.
+            # A member's own selected quality does not override the shared format.
+            candidates: list[
+                tuple[tuple[bool, bool, int, bool, int, int], ContentType, int, int]
+            ] = []
+            for preference, codec in enumerate(
+                (ContentType.FLAC, ContentType.WAV, ContentType.MP3, ContentType.AAC)
+            ):
+                if not protocols:
+                    break
+                common_pairs = set.intersection(
+                    *(self._supported_stream_pairs(protocol, codec) for protocol in protocols)
+                )
+                for sample_rate, bit_depth in common_pairs:
+                    score = (
+                        codec.is_lossless(),
+                        sample_rate <= rate,
+                        sample_rate if sample_rate <= rate else -sample_rate,
+                        bit_depth <= depth,
+                        bit_depth if bit_depth <= depth else -bit_depth,
+                        -preference,
+                    )
+                    candidates.append((score, codec, sample_rate, bit_depth))
+            if candidates:
+                _, codec, rate, depth = max(candidates, key=lambda candidate: candidate[0])
+                shared_format = AudioFormat(
+                    content_type=codec, sample_rate=rate, bit_depth=depth, channels=2
+                )
+                shared_format.bit_rate = get_bit_rate(shared_format)
+            if shared_format is None:
+                raise AudioError(
+                    "Group members have no common streaming format. Use continuous playback "
+                    "or choose compatible members."
+                )
+        return (
+            AudioFormat(
+                content_type=ContentType.PCM_F32LE, sample_rate=rate, bit_depth=32, channels=2
+            ),
+            shared_format,
+        )
+
     async def _serve_ugp_stream(self, request: web.Request) -> web.StreamResponse:
         """Serve the UGP (multi-client) flow stream audio to a player."""
         ugp_player_id = request.path.rsplit(".")[0].rsplit("/")[-1]
@@ -881,8 +1053,11 @@ class UniversalGroupPlayer(PlayerProtocol):
 
         if not (ugp_player := self.provider.get_protocol(ugp_player_id)):
             raise web.HTTPNotFound(reason=f"Unknown UGP player: {ugp_player_id}")
-        if not self.stream or self.stream.done:
+        stream = self.stream
+        if not stream or stream.done:
             raise web.HTTPNotFound(body=f"There is no active UGP stream for {ugp_player_id}!")
+        if not self.flow_mode and stream.session_id != request.query.get("session_id"):
+            raise web.HTTPNotFound(reason="The group stream has been replaced")
 
         # ask the player that actually renders the audio
         # (the member's active protocol player when it outputs via a protocol);
@@ -890,13 +1065,20 @@ class UniversalGroupPlayer(PlayerProtocol):
         # group and no fixed content length is sent
         child_player = self.mass.players.get_player(child_player_id) if child_player_id else None
         output_protocol = child_player.resolve_output_protocol() if child_player else None
-        output_format = await self.mass.streams.audio.get_output_format(
-            output_format_str=output_format_str,
-            player=output_protocol or self,
-            content_sample_rate=self.stream.base_pcm_format.sample_rate,
-            content_bit_depth=self.stream.base_pcm_format.bit_depth,
-            media_type=MediaType.FLOW_STREAM,
-        )
+        if not self.flow_mode and (shared_format := stream.shared_output_format):
+            if output_format_str != shared_format.content_type.value:
+                raise web.HTTPNotFound(reason="Not the selected group codec")
+            if output_protocol and not self._supports_shared_format(output_protocol, shared_format):
+                raise web.HTTPNotFound(reason="Player cannot play the selected group format")
+            output_format = shared_format
+        else:
+            output_format = await self.mass.streams.audio.get_output_format(
+                output_format_str=output_format_str,
+                player=output_protocol or self,
+                content_sample_rate=stream.base_pcm_format.sample_rate,
+                content_bit_depth=stream.base_pcm_format.bit_depth,
+                media_type=MediaType.FLOW_STREAM,
+            )
         headers = {
             **DEFAULT_STREAM_HEADERS,
             "contentFeatures.dlna.org": DLNA_CONTENT_FEATURES_REALTIME,
@@ -923,10 +1105,10 @@ class UniversalGroupPlayer(PlayerProtocol):
         if output_protocol:
             output_plan = self.mass.streams.audio.get_player_output_plan(
                 output_protocol.protocol_id,
-                self.stream.input_format,
+                stream.input_format,
                 output_format,
-                queue_id=self.stream.queue_id,
-                session_id=self.stream.session_id,
+                queue_id=stream.queue_id,
+                session_id=stream.session_id,
             )
 
         # the stream runs at real time: a member that joins late, or a live source the group
@@ -936,7 +1118,7 @@ class UniversalGroupPlayer(PlayerProtocol):
             if output_protocol
             else 0
         )
-        async for chunk in self.stream.get_stream(
+        async for chunk in stream.get_stream(
             output_format,
             filter_params=output_plan.filter_params if output_plan else None,
             head_start_s=head_start,

@@ -10,10 +10,22 @@
     "dynamic_members": {
       "label": "Enable dynamic members",
       "description": "Allow members to (temporary) join/leave the group dynamically."
+    },
+    "playback_method": {
+      "label": "Group playback method",
+      "description": "Continuous streaming uses the compatibility sample rate for the entire queue. Smart playback starts one new shared group stream per track, choosing a common codec, sample rate and bit depth supported by all members. If no common streaming format exists, use continuous playback. Track changes may have a gap and cannot crossfade.",
+      "options": {
+        "continuous": "Continuous stream (compatibility)",
+        "track_by_track": "Smart (source quality per track)"
+      },
+      "option_descriptions": {
+        "continuous": "One continuous audio stream; best for gapless playback and crossfade.",
+        "track_by_track": "A new shared stream for each track; chooses the source quality where all members support it."
+      }
     }
   },
   "manifest": {
-    "description": "Create a group of speakers of different protocols or ecosystems that play the same audio, but not in sync. Each speaker plays it in its own playback quality."
+    "description": "Create a group of speakers of different protocols or ecosystems that play the same audio, but not in sync. In continuous mode each speaker plays it in its own playback quality; smart mode chooses a common format for the whole group."
   },
   "errors": {
     "group_not_dynamic": "Group {0} does not allow dynamically adding or removing members.",

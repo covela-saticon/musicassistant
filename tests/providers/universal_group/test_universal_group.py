@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from functools import partial
+from io import BytesIO
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 from urllib.parse import parse_qsl
@@ -37,19 +38,29 @@ from music_assistant_models.enums import (
     PlayerFeature,
     PlayerType,
     ProtocolRole,
+    StreamType,
 )
-from music_assistant_models.errors import PlayerUnavailableError, UnsupportedFeaturedException
+from music_assistant_models.errors import (
+    AudioError,
+    PlayerUnavailableError,
+    UnsupportedFeaturedException,
+)
 from music_assistant_models.media_items import AudioFormat
 from music_assistant_models.player import PlayerMedia
 from music_assistant_models.player_control import PlayerControl
 from music_assistant_models.player_queue import PlayerQueue
+from music_assistant_models.queue_item import QueueItem
+from music_assistant_models.streamdetails import StreamDetails
+from mutagen.flac import FLAC
 
 from music_assistant.constants import (
     CONF_GROUP_MEMBERS,
     CONF_PLAY_MEDIA_OVERRIDES_GROUP,
+    CONF_PLAYBACK_METHOD,
     CONF_PLAYBACK_QUALITY,
     CONF_POWER_CONTROL,
     CONF_POWER_CONTROL_CUTS_POWER,
+    PlaybackMethod,
     PlaybackQuality,
 )
 from music_assistant.controllers.player_queues import PlayerQueuesController
@@ -67,6 +78,7 @@ from music_assistant.models.player import Player
 from music_assistant.models.player_protocol import Delivery, PlayableFormat, PlayerProtocol
 from music_assistant.providers.universal_group.constants import UGP_STREAM_CODECS
 from music_assistant.providers.universal_group.player import UniversalGroupPlayer
+from music_assistant.providers.universal_group.ugp_stream import UGPStream
 from tests.common import (
     MockProtocol,
     MockProvider,
@@ -101,6 +113,9 @@ def _make_mock_mass() -> MagicMock:
     players = mass.players
     players._handle_cmd_stop = AsyncMock()
     players._handle_play_media = AsyncMock()
+    players._select_best_output_protocol = MagicMock(
+        side_effect=lambda player: (player.resolve_output_protocol(), None)
+    )
     players._handle_set_members = AsyncMock()
     players.cmd_power = AsyncMock()
     players._handle_cmd_power = AsyncMock()
@@ -136,16 +151,25 @@ def _make_mock_mass() -> MagicMock:
 
 
 def _make_ugp(
-    mass: MagicMock, *, dynamic: bool = False, members: list[str] | None = None
+    mass: MagicMock,
+    *,
+    dynamic: bool = False,
+    members: list[str] | None = None,
+    playback_method: PlaybackMethod = PlaybackMethod.CONTINUOUS,
 ) -> UniversalGroupPlayer:
     """
     Create a UniversalGroupPlayer, attached to a player whose id differs from the protocol id.
 
     :param dynamic: Whether the group allows changing its members.
     :param members: The configured members.
+    :param playback_method: How the group plays the items of its queue.
     """
     provider = MockProvider("universal_group", instance_id="universal_group", mass=mass)
-    values: dict[str, Any] = {"group_members": list(members or []), "dynamic_members": dynamic}
+    values: dict[str, Any] = {
+        "group_members": list(members or []),
+        "dynamic_members": dynamic,
+        CONF_PLAYBACK_METHOD: playback_method.value,
+    }
     mass.config.get_base_protocol_config.return_value = MagicMock(
         default_name="Test UGP",
         get_value=lambda key, default=None: values.get(key, default),
@@ -2079,3 +2103,317 @@ class TestStreamContentLength:
         resp = await self._serve(member_requires_it=True, member_id="ghost")
 
         assert resp.content_length is None
+
+
+class TestTrackByTrackQuality:
+    """Source quality is selected once for the entire group for every separate track."""
+
+    @staticmethod
+    def _queue_item(rate: int, depth: int, item_id: str = "track") -> QueueItem:
+        return QueueItem(
+            queue_id=GROUP_PLAYER_ID,
+            queue_item_id=item_id,
+            name="Track",
+            duration=180,
+            streamdetails=StreamDetails(
+                provider="test",
+                item_id=item_id,
+                audio_format=AudioFormat(
+                    content_type=ContentType.FLAC,
+                    sample_rate=rate,
+                    bit_depth=depth,
+                ),
+                media_type=MediaType.TRACK,
+                stream_type=StreamType.HTTP,
+                path="http://example.com/track.flac",
+                duration=180,
+            ),
+        )
+
+    @staticmethod
+    def _media(item_id: str, session: str) -> PlayerMedia:
+        return PlayerMedia(
+            uri=f"test://track/{item_id}",
+            media_type=MediaType.TRACK,
+            source_id=GROUP_PLAYER_ID,
+            queue_item_id=item_id,
+            queue_session_id=session,
+            duration=180,
+        )
+
+    async def test_track_by_track_is_opt_in(self) -> None:
+        """The existing continuous mode is the default and dynamic output is selectable."""
+        mass = _make_mock_mass()
+        ugp = _make_ugp(mass)
+        assert ugp.default_playback_method is PlaybackMethod.CONTINUOUS
+        assert ugp.flow_mode
+        entry = next(
+            entry for entry in await ugp.get_config_entries() if entry.key == CONF_PLAYBACK_METHOD
+        )
+        assert entry.default_value == PlaybackMethod.CONTINUOUS.value
+        assert {option.value for option in entry.options} == {
+            PlaybackMethod.CONTINUOUS.value,
+            PlaybackMethod.TRACK_BY_TRACK.value,
+        }
+        mass.player_queues.get_item.return_value = self._queue_item(96000, 24)
+        pivot, depth = ugp._stream_format(self._media("track", "s1"))
+        assert pivot == PIVOT_FORMAT
+        assert depth is None
+
+    async def test_a_new_track_has_its_own_pivot_and_session(self) -> None:
+        """A 44.1/16 track followed by 96/24 is not resampled to the old group rate."""
+        mass = _make_mock_mass()
+        ugp = _make_ugp(mass, members=["m1"], playback_method=PlaybackMethod.TRACK_BY_TRACK)
+        ugp._attr_static_group_members = ["m1"]
+        member = _make_member(mass, "m1")
+        _group_members_of(mass, member)
+        protocol = member.resolve_output_protocol()
+        assert isinstance(protocol, MockProtocol)
+        protocol.declared_sample_rates = [(44100, 16), (96000, 24)]
+        items = {
+            "first": self._queue_item(44100, 16, "first"),
+            "second": self._queue_item(96000, 24, "second"),
+        }
+        mass.player_queues.get_item.side_effect = lambda _q, item_id: items[item_id]
+
+        with patch.object(ugp, "update_state"):
+            await ugp.play_media(self._media("first", "s1"))
+            assert ugp.stream is not None
+            assert ugp.stream.base_pcm_format.sample_rate == 44100
+            assert ugp.stream.shared_output_format is not None
+            assert ugp.stream.shared_output_format.bit_depth == 16
+            first_media = mass.players._handle_play_media.await_args.args[1]
+            assert "session_id=s1" in first_media.uri
+            await ugp.play_media(self._media("second", "s2"))
+            assert ugp.stream is not None
+            assert ugp.stream.base_pcm_format.sample_rate == 96000
+            assert ugp.stream.shared_output_format is not None
+            assert ugp.stream.shared_output_format.bit_depth == 24
+            assert mass.streams.get_stream.call_args.args[1].sample_rate == 96000
+            assert "session_id=s2" in mass.players._handle_play_media.await_args.args[1].uri
+            # A late direct-PCM consumer or HTTP request for the previous track
+            # must not attach itself to the new audio source.
+            with pytest.raises(AudioError, match="replaced"):
+                ugp.get_shared_stream(first_media, PIVOT_FORMAT)
+            request = MagicMock(
+                path=f"/ugp/{GROUP_PROTOCOL_ID}.flac",
+                query={"player_id": "m1", "session_id": "s1"},
+            )
+            with pytest.raises(web.HTTPNotFound, match="replaced"):
+                await ugp._serve_ugp_stream(request)
+            await ugp.stop()
+
+    @pytest.mark.parametrize(
+        ("rate", "depth", "hifi_pairs", "basic_pairs", "expected"),
+        [
+            (44100, 16, [(44100, 16), (44100, 24)], [(44100, 16)], (44100, 16)),
+            (44100, 24, [(44100, 16), (44100, 24)], [(44100, 16), (44100, 24)], (44100, 24)),
+            (96000, 24, [(44100, 16), (96000, 24)], [(44100, 16), (96000, 24)], (96000, 24)),
+            (96000, 24, [(44100, 16), (96000, 24)], [(44100, 16), (48000, 16)], (44100, 16)),
+            (44100, 16, [(48000, 16), (96000, 24)], [(48000, 16)], (48000, 16)),
+            (44100, 16, [(44100, 24)], [(44100, 24)], (44100, 24)),
+        ],
+    )
+    def test_group_uses_one_supported_rate_and_depth_pair(
+        self,
+        rate: int,
+        depth: int,
+        hifi_pairs: list[tuple[int, int]],
+        basic_pairs: list[tuple[int, int]],
+        expected: tuple[int, int],
+    ) -> None:
+        """Choose one common format, never the individual quality of a member."""
+        mass = _make_mock_mass()
+        ugp = _make_ugp(
+            mass, members=["hifi", "basic"], playback_method=PlaybackMethod.TRACK_BY_TRACK
+        )
+        ugp._attr_static_group_members = ["hifi", "basic"]
+        hifi = _make_member(mass, "hifi").resolve_output_protocol()
+        basic = _make_member(mass, "basic").resolve_output_protocol()
+        assert isinstance(hifi, MockProtocol)
+        assert isinstance(basic, MockProtocol)
+        hifi.declared_sample_rates = hifi_pairs
+        basic.declared_sample_rates = basic_pairs
+        mass.player_queues.get_item.return_value = self._queue_item(rate, depth)
+        pivot, shared = ugp._stream_format(self._media("track", "s1"))
+        assert shared is not None
+        assert shared.content_type == ContentType.FLAC
+        assert (shared.sample_rate, shared.bit_depth) == expected
+        assert pivot.sample_rate == expected[0]
+        assert ugp._supports_shared_format(hifi, shared)
+        assert ugp._supports_shared_format(basic, shared)
+
+    async def test_http_members_are_served_the_same_selected_format(self) -> None:
+        """The actual HTTP route must use the negotiated group format, not member settings."""
+        mass = _make_mock_mass()
+        ugp = _make_ugp(mass, members=["m1", "m2"], playback_method=PlaybackMethod.TRACK_BY_TRACK)
+        ugp._attr_static_group_members = ["m1", "m2"]
+        for member_id in ("m1", "m2"):
+            protocol = _make_member(mass, member_id).resolve_output_protocol()
+            assert isinstance(protocol, MockProtocol)
+            protocol.declared_sample_rates = [(44100, 16), (96000, 24)]
+        mass.player_queues.get_item.return_value = self._queue_item(96000, 24)
+        pivot, shared = ugp._stream_format(self._media("track", "s1"))
+        assert shared is not None
+        stream = MagicMock(
+            done=False,
+            session_id="s1",
+            shared_output_format=shared,
+            base_pcm_format=pivot,
+            input_format=pivot,
+        )
+        ugp.stream = stream
+
+        async def chunks(*_args: Any, **_kwargs: Any) -> AsyncGenerator[bytes]:
+            yield b"test audio"
+
+        stream.get_stream.side_effect = chunks
+        for member_id in ("m1", "m2"):
+            request = make_mocked_request(
+                "GET", f"/ugp/{GROUP_PROTOCOL_ID}.flac?player_id={member_id}&session_id=s1"
+            )
+            response = await ugp._serve_ugp_stream(request)
+            assert response.prepared
+            assert response.headers["Content-Type"] == get_mime_type("flac")
+        assert [call.args[0] for call in stream.get_stream.call_args_list] == [shared, shared]
+        mass.streams.audio.get_output_format.assert_not_called()
+        wrong_codec = make_mocked_request(
+            "GET", f"/ugp/{GROUP_PROTOCOL_ID}.mp3?player_id=m1&session_id=s1"
+        )
+        with pytest.raises(web.HTTPNotFound, match="selected group codec"):
+            await ugp._serve_ugp_stream(wrong_codec)
+
+    def test_no_common_format_is_not_silently_split(self) -> None:
+        """A group that cannot agree on a format must use the legacy mode instead."""
+        mass = _make_mock_mass()
+        ugp = _make_ugp(
+            mass, members=["hifi", "basic"], playback_method=PlaybackMethod.TRACK_BY_TRACK
+        )
+        ugp._attr_static_group_members = ["hifi", "basic"]
+        hifi = _make_member(mass, "hifi").resolve_output_protocol()
+        basic = _make_member(mass, "basic").resolve_output_protocol()
+        assert isinstance(hifi, MockProtocol)
+        assert isinstance(basic, MockProtocol)
+        hifi.declared_sample_rates = [(96000, 24)]
+        basic.declared_sample_rates = [(44100, 16)]
+        mass.player_queues.get_item.return_value = self._queue_item(96000, 24)
+        with pytest.raises(AudioError, match="no common streaming format"):
+            ugp._stream_format(self._media("track", "s1"))
+
+    @pytest.mark.parametrize(
+        "media_type", [MediaType.RADIO, MediaType.AUDIO_SOURCE, MediaType.TRACK]
+    )
+    def test_unknown_or_live_media_keeps_one_compatibility_format(
+        self, media_type: MediaType
+    ) -> None:
+        """Open-ended streams and missing metadata use the same conservative group format."""
+        mass = _make_mock_mass()
+        ugp = _make_ugp(mass, members=["m1"], playback_method=PlaybackMethod.TRACK_BY_TRACK)
+        ugp._attr_static_group_members = ["m1"]
+        _make_member(mass, "m1")
+        media = PlayerMedia(uri="http://example.com/live", media_type=media_type)
+        pivot, shared = ugp._stream_format(media)
+        assert pivot == PIVOT_FORMAT
+        assert shared is not None
+        assert (shared.sample_rate, shared.bit_depth) == (44100, 16)
+        mass.player_queues.get_item.assert_not_called()
+
+    async def test_dynamic_members_survive_the_track_boundary(self) -> None:
+        """A dynamic member still plays when MA starts the next track."""
+        mass = _make_mock_mass()
+        ugp = _make_ugp(
+            mass, dynamic=True, members=["static"], playback_method=PlaybackMethod.TRACK_BY_TRACK
+        )
+        ugp._attr_static_group_members = ["static"]
+        ugp._attr_group_members = ["added"]
+        member = _make_member(mass, "added")
+        _group_members_of(mass, member)
+        ugp.stream = MagicMock(done=True, session_id="s1")
+        ugp._attr_current_media = self._media("first", "s1")
+        ugp._attr_playback_state = PlaybackState.PLAYING
+        mass.streams.served_to_end.return_value = True
+        mass.player_queues.get_next_item.return_value = self._queue_item(96000, 24, "second")
+        mass.player_queues.get_item.return_value = self._queue_item(96000, 24, "second")
+
+        with patch.object(ugp, "update_state"):
+            ugp._set_attributes()
+            assert ugp._attr_playback_state == PlaybackState.IDLE
+            assert ugp.is_active_session
+            await ugp.play_media(self._media("second", "s2"))
+            assert ugp._attr_group_members == ["added"]
+            assert mass.players._handle_play_media.await_args.args[0] == "added"
+            await ugp.stop()
+        assert ugp._attr_group_members == ["static"]
+
+    @pytest.mark.parametrize(
+        ("rate", "depth", "limited", "expected"),
+        [
+            (44100, 16, False, (44100, 16)),
+            (44100, 24, False, (44100, 24)),
+            (96000, 24, False, (96000, 24)),
+            (96000, 24, True, (44100, 16)),
+        ],
+    )
+    async def test_members_receive_same_real_flac_quality(
+        self,
+        rate: int,
+        depth: int,
+        limited: bool,
+        expected: tuple[int, int],
+    ) -> None:
+        """Decode one source and distribute the same selected audio format to two members."""
+        mass = _make_mock_mass()
+        ugp = _make_ugp(
+            mass, members=["hifi", "basic"], playback_method=PlaybackMethod.TRACK_BY_TRACK
+        )
+        ugp._attr_static_group_members = ["hifi", "basic"]
+        hifi_player = _make_member(mass, "hifi")
+        basic_player = _make_member(mass, "basic")
+        hifi = hifi_player.resolve_output_protocol()
+        basic = basic_player.resolve_output_protocol()
+        assert isinstance(hifi, MockProtocol)
+        assert isinstance(basic, MockProtocol)
+        hifi.declared_sample_rates = [(44100, 16), (44100, 24), (96000, 24)]
+        basic.declared_sample_rates = (
+            [(44100, 16), (48000, 16)] if limited else hifi.declared_sample_rates
+        )
+        # Even different configured quality preferences must not produce distinct codecs.
+        _set_playback_quality(hifi_player, PlaybackQuality.LOSSLESS_UNCOMPRESSED)
+        _set_playback_quality(basic_player, PlaybackQuality.COMPRESSED)
+        mass.player_queues.get_item.return_value = self._queue_item(rate, depth)
+        pivot, shared = ugp._stream_format(self._media("track", "s1"))
+        assert shared is not None
+        source_reads = 0
+
+        async def source() -> AsyncGenerator[bytes]:
+            nonlocal source_reads
+            source_reads += 1
+            # Half a second of stereo F32 PCM at the chosen group rate.
+            yield bytes(pivot.sample_rate * 4)
+
+        stream = UGPStream(
+            audio_source=source(),
+            audio_format=pivot,
+            base_pcm_format=pivot,
+            queue_id=GROUP_PLAYER_ID,
+            session_id="s1",
+            shared_output_format=shared,
+        )
+        ugp.stream = stream
+        for member, protocol in ((hifi_player, hifi), (basic_player, basic)):
+            url = ugp.get_shared_stream_url(ugp._member_media(member), protocol)
+            assert url is not None
+            assert ".flac?" in url
+
+        async def encode() -> bytes:
+            return b"".join([chunk async for chunk in stream.get_stream(shared)])
+
+        try:
+            async with asyncio.timeout(15):
+                first, second = await asyncio.gather(encode(), encode())
+            assert first == second
+            info = FLAC(BytesIO(first)).info  # type: ignore[no-untyped-call]
+            assert (info.sample_rate, info.bits_per_sample) == expected
+            assert source_reads == 1
+        finally:
+            await stream.stop()

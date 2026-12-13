@@ -1,0 +1,23 @@
+{
+  "config_entries": {
+    "ugp_note": {
+      "label": "Every member receives the same FLAC 24-bit format. The group switches between 44.1 and 48 kHz according to the track. Every member must support both formats. Rate changes require restarting the group stream. Universal groups do not guarantee synchronization between different ecosystems."
+    },
+    "group_members": {
+      "label": "Group members",
+      "description": "Select all players you want to be part of this group"
+    },
+    "dynamic_members": {
+      "label": "Enable dynamic members",
+      "description": "Allow members to (temporary) join/leave the group dynamically."
+    }
+  },
+  "manifest": {
+    "description": "Shared FLAC 24-bit universal groups with automatic switching between 44.1 and 48 kHz. Only use with compatible players."
+  },
+  "errors": {
+    "group_not_dynamic": "Group {0} does not allow dynamically adding or removing members.",
+    "cannot_add_group_to_itself": "Cannot add {0} to itself as a member.",
+    "cannot_remove_group_from_itself": "Cannot remove {0} from itself as a member."
+  }
+}

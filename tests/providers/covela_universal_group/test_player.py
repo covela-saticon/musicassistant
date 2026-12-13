@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -101,13 +102,13 @@ async def test_same_group_format_in_both_directions(rates: tuple[int, ...]) -> N
         stream.base_pcm_format = player.stream.base_pcm_format
         stream.input_format = stream.base_pcm_format
 
-        async def chunks(*_args: object, **_kwargs: object):
+        async def chunks(*_args: object, **_kwargs: object) -> AsyncGenerator[bytes]:
             yield b"flac"
 
         stream.get_stream.side_effect = chunks
         original_stream = player.stream
         player.stream = stream
-        audio.get_player_output_plan = MagicMock(return_value=None)
+        audio.get_player_output_plan = MagicMock(return_value=None)  # type: ignore[method-assign]
         for url in urls:
             parsed = urlsplit(url)
             request = make_mocked_request("GET", parsed.path + "?" + parsed.query)
@@ -156,5 +157,5 @@ async def test_completed_flow_waits_for_last_member() -> None:
         grace.assert_not_called()
         member2.state.playback_state = PlaybackState.IDLE
         player._set_attributes()
-        assert player.playback_state == PlaybackState.IDLE
+        assert player._attr_playback_state == PlaybackState.IDLE
         grace.assert_called_once()

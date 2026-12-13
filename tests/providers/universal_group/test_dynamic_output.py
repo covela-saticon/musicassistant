@@ -1,4 +1,4 @@
-"""Regression tests for the separate stable Covela group provider."""
+"""Regression tests for the optional dynamic format in the original UGP."""
 
 from __future__ import annotations
 
@@ -9,12 +9,23 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from music_assistant_models.config_entries import PlayerConfig
 from music_assistant_models.enums import ContentType, MediaType, PlaybackState
 
-from music_assistant.constants import CONF_FLOW_MODE_SAMPLE_RATE, FLOW_MODE_SAMPLE_RATE_BIT_PERFECT
+from music_assistant.constants import (
+    CONF_FLOW_MODE_SAMPLE_RATE,
+    CONF_GROUP_MEMBERS,
+    FLOW_MODE_SAMPLE_RATE_BIT_PERFECT,
+)
 from music_assistant.models.player import PlayerMedia
-from music_assistant.providers.covela_universal_group.player import CovelaUniversalPlayer
-from music_assistant.providers.universal_group.constants import CONF_UGP_OUTPUT_FORMAT
+from music_assistant.providers.universal_group.constants import (
+    CONF_UGP_OUTPUT_FORMAT,
+    UGP_OUTPUT_FLAC_44100_16,
+    UGP_OUTPUT_FLAC_48000_24,
+    UGP_OUTPUT_FLAC_DYNAMIC_24,
+    UGP_OUTPUT_MP3,
+)
+from music_assistant.providers.universal_group.player import UniversalGroupPlayer
 from tests.controllers.streams.test_flow_format import (
     _make_queue_track,
     _make_streamdetails,
@@ -23,31 +34,73 @@ from tests.controllers.streams.test_flow_format import (
 from tests.providers.universal_group.test_universal_group import _make_mock_mass, _make_mock_player
 
 
-def _make_covela() -> tuple[CovelaUniversalPlayer, MagicMock]:
+def _make_covela() -> tuple[UniversalGroupPlayer, MagicMock]:
     """Make a Covela group with two compatible players."""
     mass = _make_mock_mass()
     provider = MagicMock()
-    provider.domain = "covela_universal_group"
+    provider.domain = "universal_group"
     provider.instance_id = provider.domain
-    provider.name = "Covela Universal Player"
+    provider.name = "Universal Group Player"
     provider.mass = mass
-    player = CovelaUniversalPlayer(provider, "ugp_covela_test")
     mass.config.get_base_player_config.return_value.get_value = MagicMock(
-        side_effect=lambda key, default=None: (
-            FLOW_MODE_SAMPLE_RATE_BIT_PERFECT if key == CONF_FLOW_MODE_SAMPLE_RATE else default
-        )
+        side_effect=lambda key, default=None: {
+            CONF_FLOW_MODE_SAMPLE_RATE: FLOW_MODE_SAMPLE_RATE_BIT_PERFECT,
+            CONF_UGP_OUTPUT_FORMAT: UGP_OUTPUT_FLAC_DYNAMIC_24,
+        }.get(key, default)
     )
+    player = UniversalGroupPlayer(provider, "ugp_covela_test")
     return player, mass
 
 
-async def test_config_is_separate_from_standard_ugp() -> None:
-    """Only the new provider declares two 24-bit rates and follows the track."""
+async def test_config_retains_the_original_group_format_choices() -> None:
+    """Existing formats and member selection remain available alongside the new option."""
     player, _ = _make_covela()
     entries = {entry.key: entry for entry in await player.get_config_entries()}
-    assert CONF_UGP_OUTPUT_FORMAT not in entries
+    assert {opt.value for opt in entries[CONF_UGP_OUTPUT_FORMAT].options} == {
+        UGP_OUTPUT_MP3,
+        UGP_OUTPUT_FLAC_44100_16,
+        UGP_OUTPUT_FLAC_48000_24,
+        UGP_OUTPUT_FLAC_DYNAMIC_24,
+    }
+    assert CONF_GROUP_MEMBERS in entries
     assert entries[CONF_FLOW_MODE_SAMPLE_RATE].hidden
     assert entries[CONF_FLOW_MODE_SAMPLE_RATE].default_value == FLOW_MODE_SAMPLE_RATE_BIT_PERFECT
     assert player.get_supported_sample_rates() == [(44100, 24), (48000, 24)]
+
+
+@pytest.mark.parametrize(
+    ("option", "expected_rates"),
+    [
+        (UGP_OUTPUT_MP3, [(44100, 16)]),
+        (UGP_OUTPUT_FLAC_44100_16, [(44100, 16)]),
+        (UGP_OUTPUT_FLAC_48000_24, [(48000, 24)]),
+        (UGP_OUTPUT_FLAC_DYNAMIC_24, [(44100, 24), (48000, 24)]),
+    ],
+)
+async def test_existing_group_config_switches_formats(
+    option: str, expected_rates: list[tuple[int, int]]
+) -> None:
+    """Saving a format in the normal group config retains members and refreshes rates."""
+    player, mass = _make_covela()
+    mass.players.all_players.return_value = [_make_mock_player("m1"), _make_mock_player("m2")]
+    entries = await player.get_config_entries()
+    # Parse the same config shape used for existing native Universal Groups.
+    config = PlayerConfig.parse(
+        entries,
+        {
+            "provider": "universal_group",
+            "player_id": player.player_id,
+            "values": {CONF_UGP_OUTPUT_FORMAT: option, CONF_GROUP_MEMBERS: ["m1", "m2"]},
+        },
+    )
+    assert config.get_value(CONF_FLOW_MODE_SAMPLE_RATE) == FLOW_MODE_SAMPLE_RATE_BIT_PERFECT
+    player.set_config(config)
+    await player.on_config_updated()
+    assert player._attr_static_group_members == ["m1", "m2"]
+    assert player.get_supported_sample_rates() == expected_rates
+    mode, rates = _make_streams_audio()._flow_restart_context(player.player_id, player)
+    assert mode == FLOW_MODE_SAMPLE_RATE_BIT_PERFECT
+    assert rates == [rate for rate, _ in expected_rates]
 
 
 @pytest.mark.parametrize("rates", [(44100, 48000, 44100), (48000, 44100, 48000)])
@@ -57,7 +110,7 @@ async def test_same_group_format_in_both_directions(rates: tuple[int, ...]) -> N
     members = [_make_mock_player("m1"), _make_mock_player("m2")]
     player._attr_static_group_members = ["m1", "m2"]
     mass.players.get_player.side_effect = lambda pid, *_a, **_kw: {
-        m.player_id: m for m in members
+        m.player_id: m for m in [*members, player]
     }.get(pid)
     mass.players.iter_group_members.side_effect = lambda *_a, **_kw: iter(members)
     audio = _make_streams_audio()

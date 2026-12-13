@@ -1,7 +1,7 @@
 name: Music Assistant - Covela Stable
-version: "2.10.16-covela.1"
+version: "2.10.16-covela.2"
 slug: music_assistant_covela
-description: Music Assistant Stable 2.10.16 with the optional Covela Universal Player.
+description: Music Assistant Stable 2.10.16 with optional dynamic 24-bit FLAC output for universal groups.
 url: https://github.com/covela-saticon/musicassistant/tree/feature/covela-universal-stable
 arch:
   - amd64

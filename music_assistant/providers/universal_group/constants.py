@@ -35,6 +35,7 @@ CONF_UGP_OUTPUT_FORMAT: Final[str] = "ugp_output_format"
 UGP_OUTPUT_MP3: Final[str] = "mp3"
 UGP_OUTPUT_FLAC_44100_16: Final[str] = "flac_44100_16"
 UGP_OUTPUT_FLAC_48000_24: Final[str] = "flac_48000_24"
+UGP_OUTPUT_FLAC_DYNAMIC_24: Final[str] = "flac_dynamic_24"
 
 # Map each option to (audio format the server will encode/serve, URL extension).
 # The audio format also drives the internal PCM pivot used by UGPStream so the
@@ -74,6 +75,7 @@ CONF_ENTRY_UGP_OUTPUT_FORMAT = ConfigEntry(
         ConfigValueOption(UGP_OUTPUT_MP3),
         ConfigValueOption(UGP_OUTPUT_FLAC_44100_16),
         ConfigValueOption(UGP_OUTPUT_FLAC_48000_24),
+        ConfigValueOption(UGP_OUTPUT_FLAC_DYNAMIC_24),
     ],
     default_value=UGP_OUTPUT_MP3,
     category="generic",
@@ -81,6 +83,15 @@ CONF_ENTRY_UGP_OUTPUT_FORMAT = ConfigEntry(
 )
 
 
-def resolve_ugp_output_format(option: str) -> tuple[AudioFormat, str]:
-    """Return the (output AudioFormat, URL extension) for a configured UGP option."""
+def resolve_ugp_output_format(option: str, sample_rate: int = 44100) -> tuple[AudioFormat, str]:
+    """Return the group output format, using the flow rate for dynamic FLAC."""
+    if option == UGP_OUTPUT_FLAC_DYNAMIC_24:
+        return (
+            AudioFormat(
+                content_type=ContentType.FLAC,
+                sample_rate=48000 if sample_rate == 48000 else 44100,
+                bit_depth=24,
+            ),
+            "flac",
+        )
     return UGP_OUTPUT_FORMATS.get(option, UGP_OUTPUT_FORMATS[UGP_OUTPUT_MP3])

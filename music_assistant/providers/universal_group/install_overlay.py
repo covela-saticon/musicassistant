@@ -1,4 +1,4 @@
-"""Install just the optional provider into the official Stable container image."""
+"""Install just the optional group output changes into the official Stable container image."""
 
 from __future__ import annotations
 
@@ -26,11 +26,12 @@ def main() -> None:
     if version != "2.10.16":
         raise RuntimeError(f"Expected MA 2.10.16, found {version}")
     root = Path(sysconfig.get_path("purelib")) / "music_assistant"
-    name = "covela_universal_group"
+    name = "universal_group"
     destination = root / "providers" / name
-    destination.mkdir(exist_ok=False)
+    if not (destination / "manifest.json").is_file():
+        raise RuntimeError("Stable Universal Group Player is missing")
     source = Path(__file__).parent
-    for filename in ("__init__.py", "player.py", "provider.py", "manifest.json", "strings.json"):
+    for filename in ("constants.py", "player.py", "strings.json"):
         shutil.copyfile(source / filename, destination / filename)
     english = root / "translations" / "en.json"
     catalog = json.loads(english.read_text(encoding="utf-8"))

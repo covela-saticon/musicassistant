@@ -9,7 +9,8 @@
       "options": {
         "mp3": "MP3 (320 kbps)",
         "flac_44100_16": "FLAC 44.1 kHz / 16-bit",
-        "flac_48000_24": "FLAC 48 kHz / 24-bit"
+        "flac_48000_24": "FLAC 48 kHz / 24-bit",
+        "flac_dynamic_24": "FLAC dynamic (44.1 / 48 kHz, always 24-bit)"
       }
     },
     "group_members": {

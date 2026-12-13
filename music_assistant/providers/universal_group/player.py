@@ -6,6 +6,7 @@ import asyncio
 from copy import deepcopy
 from time import time
 from typing import TYPE_CHECKING, cast
+from uuid import uuid4
 
 from aiohttp import HttpVersion11, web
 from music_assistant_models.config_entries import ConfigEntry, ConfigValueOption
@@ -25,11 +26,13 @@ from propcache import under_cached_property as cached_property
 from music_assistant.constants import (
     CONF_DYNAMIC_GROUP_MEMBERS,
     CONF_ENTRY_HTTP_PROFILE_DEFAULT_1,
+    CONF_FLOW_MODE_SAMPLE_RATE,
     CONF_GROUP_MEMBERS,
     CONF_HTTP_PROFILE,
     CONF_POWER_CONTROL,
     DEFAULT_STREAM_HEADERS,
     DLNA_CONTENT_FEATURES_REALTIME,
+    FLOW_MODE_SAMPLE_RATE_BIT_PERFECT,
 )
 from music_assistant.controllers.players.constants import PlayerLockPurpose
 from music_assistant.controllers.streams.audio_processing import get_media_session_id
@@ -43,6 +46,7 @@ from .constants import (
     CONFIG_ENTRY_UGP_NOTE,
     EXTRA_FEATURES_FROM_MEMBERS,
     IDLE_GRACE_SECONDS,
+    UGP_OUTPUT_FLAC_DYNAMIC_24,
     UGP_OUTPUT_MP3,
     resolve_ugp_output_format,
 )
@@ -76,6 +80,7 @@ class UniversalGroupPlayer(Player):
         """Initialize UniversalGroupPlayer instance."""
         super().__init__(provider, player_id)
         self.stream: UGPStream | None = None
+        self._stream_token = ""
         # the default name, not the custom one: display_name already prefers the
         # custom name, while update_state persists this one as the default name
         self._attr_name = (
@@ -150,7 +155,7 @@ class UniversalGroupPlayer(Player):
         reads this to decide whether the configured members should be marked
         as ``active_group`` for this group.
         """
-        if self.stream is not None and not self.stream.done:
+        if self.stream is not None and (not self.stream.done or self._dynamic_output):
             return True
         return self._idle_grace_task is not None
 
@@ -171,6 +176,8 @@ class UniversalGroupPlayer(Player):
     @cached_property
     def supported_sample_rates(self) -> list[tuple[int, int]] | None:
         """Return the (sample_rate, bit_depth) pair the UGP serves to its members."""
+        if self._dynamic_output:
+            return [(44100, 24), (48000, 24)]
         # UGP delivers the same encoded stream to every member, so its only natively
         # supported rate is whatever the configured output format produces. Returning a
         # single-rate list keeps the upstream MA flow stream pinned and prevents
@@ -218,6 +225,15 @@ class UniversalGroupPlayer(Player):
                 required=False,
             ),
             CONF_ENTRY_UGP_OUTPUT_FORMAT,
+            # Stable already restarts a flow on a sample-rate change in bit-perfect mode.
+            # The fixed output options still advertise just one rate.
+            ConfigEntry(
+                key=CONF_FLOW_MODE_SAMPLE_RATE,
+                type=ConfigEntryType.STRING,
+                default_value=FLOW_MODE_SAMPLE_RATE_BIT_PERFECT,
+                options=[ConfigValueOption(FLOW_MODE_SAMPLE_RATE_BIT_PERFECT)],
+                hidden=True,
+            ),
             CONF_ENTRY_HTTP_PROFILE_DEFAULT_1,
         ]
 
@@ -242,6 +258,8 @@ class UniversalGroupPlayer(Player):
         # update and accept direct playback commands again.
         if self.stream and not self.stream.done:
             await self.stream.stop()
+            self.stream = None
+        elif self._dynamic_output:
             self.stream = None
         # snap group_members back to the configured static set so we don't
         # keep stale dynamic adds around once the session has ended.
@@ -300,10 +318,32 @@ class UniversalGroupPlayer(Player):
             # stop any existing stream first
             await self.stream.stop()
 
-        # resolve the static output format the UGP serves to all members
+        # Select one format for the whole flow. Reuse Stable's own sample-rate
+        # selection and restart rules (including unsupported source rates).
+        sample_rate = 44100
+        if self._dynamic_output:
+            start_item = (
+                self.mass.player_queues.get_item(media.source_id, media.queue_item_id)
+                if media.source_id and media.queue_item_id
+                else None
+            )
+            queue = self.mass.player_queues.get(media.source_id) if media.source_id else None
+            selected = await self.mass.streams.audio.select_flow_pcm_format(
+                self,
+                start_streamdetails=start_item.streamdetails if start_item else None,
+                crossfade_enabled=bool(queue and queue.crossfade_enabled),
+                fallback_sample_rate=44100,
+            )
+            sample_rate = selected.sample_rate
+            self._stream_token = uuid4().hex
         output_format, fmt_str = resolve_ugp_output_format(
-            cast("str", self.config.get_value(CONF_UGP_OUTPUT_FORMAT, UGP_OUTPUT_MP3))
+            cast("str", self.config.get_value(CONF_UGP_OUTPUT_FORMAT, UGP_OUTPUT_MP3)),
+            sample_rate,
         )
+        if self._dynamic_output:
+            self.logger.info(
+                "Universal group output: FLAC %s Hz / 24-bit", output_format.sample_rate
+            )
         # internal PCM pivot for the multiplexer: F32 at the configured output rate
         # so the per-member encoder doesn't have to resample
         pivot_format = AudioFormat(
@@ -439,8 +479,17 @@ class UniversalGroupPlayer(Player):
             await self.stop()
             self._attr_powered = False
 
+    @property
+    def _dynamic_output(self) -> bool:
+        """Return whether the group's output follows the track sample rate."""
+        return self.config.get_value(CONF_UGP_OUTPUT_FORMAT, UGP_OUTPUT_MP3) == (
+            UGP_OUTPUT_FLAC_DYNAMIC_24
+        )
+
     async def _play_media_on_member(self, player_id: str, media: PlayerMedia) -> None:
         """Play media directly on a group member under its playback lock."""
+        if self._dynamic_output:
+            media.uri += f"&session={self._stream_token}"
         async with self.mass.players.get_player_lock(player_id, PlayerLockPurpose.PLAYBACK):
             await self.mass.players._handle_play_media(player_id, media)
 
@@ -513,7 +562,20 @@ class UniversalGroupPlayer(Player):
         prev_state = self._attr_playback_state
         # grab current media and state from one of the active players
         # use state properties (not raw attributes) to account for protocol player propagation
-        for child_player in self.mass.players.iter_group_members(self, active_only=True):
+        members = self.mass.players.iter_group_members(self, active_only=True)
+        if self._dynamic_output:
+            # Do not restart at a sample-rate boundary before every member has
+            # drained the old flow.
+            members = iter(
+                sorted(
+                    members,
+                    key=lambda member: (
+                        member.state.playback_state
+                        not in (PlaybackState.PLAYING, PlaybackState.PAUSED)
+                    ),
+                )
+            )
+        for child_player in members:
             self._attr_playback_state = child_player.state.playback_state
             # a position is only meaningful together with the timestamp it was taken at,
             # so the pair is adopted as a whole or not at all. Position 0 is a valid
@@ -536,7 +598,7 @@ class UniversalGroupPlayer(Player):
             and prev_state in (PlaybackState.PLAYING, PlaybackState.PAUSED)
             and self._attr_powered is not True
             and self.stream is not None
-            and not self.stream.done
+            and (not self.stream.done or self._dynamic_output)
         ):
             self._schedule_idle_grace_timer()
         elif self._attr_playback_state in (PlaybackState.PLAYING, PlaybackState.PAUSED):
@@ -581,6 +643,8 @@ class UniversalGroupPlayer(Player):
         if self.stream and not self.stream.done:
             await self.stream.stop()
             self.stream = None
+        elif self._dynamic_output:
+            self.stream = None
         # snap group_members back to the configured static set; this drops
         # is_active_session to False so children see active_group=None.
         self._attr_group_members = self._attr_static_group_members.copy()
@@ -597,11 +661,15 @@ class UniversalGroupPlayer(Player):
 
         if not (ugp_player := self.mass.players.get_player(ugp_player_id)):
             raise web.HTTPNotFound(reason=f"Unknown UGP player: {ugp_player_id}")
-        if not self.stream or self.stream.done:
+        stream = self.stream
+        if not stream or stream.done:
             raise web.HTTPNotFound(body=f"There is no active UGP stream for {ugp_player_id}!")
+        if self._dynamic_output and request.query.get("session") != self._stream_token:
+            raise web.HTTPNotFound(reason="No matching active UGP stream")
 
         output_format, output_format_str = resolve_ugp_output_format(
-            cast("str", self.config.get_value(CONF_UGP_OUTPUT_FORMAT, UGP_OUTPUT_MP3))
+            cast("str", self.config.get_value(CONF_UGP_OUTPUT_FORMAT, UGP_OUTPUT_MP3)),
+            stream.base_pcm_format.sample_rate if self._dynamic_output else 44100,
         )
         headers = {
             **DEFAULT_STREAM_HEADERS,
@@ -632,7 +700,7 @@ class UniversalGroupPlayer(Player):
         await resp.prepare(request)
 
         # return early if this is not a GET request
-        if request.method != "GET":
+        if request.method != "GET" or (self._dynamic_output and self.stream is not stream):
             return resp
 
         self.logger.debug(
@@ -646,13 +714,13 @@ class UniversalGroupPlayer(Player):
         if child_player_id:
             output_plan = self.mass.streams.audio.get_player_output_plan(
                 child_player_id,
-                self.stream.input_format,
+                stream.input_format,
                 output_format,
-                queue_id=self.stream.queue_id,
-                session_id=self.stream.session_id,
+                queue_id=stream.queue_id,
+                session_id=stream.session_id,
             )
 
-        async for chunk in self.stream.get_stream(
+        async for chunk in stream.get_stream(
             output_format,
             filter_params=output_plan.filter_params if output_plan else None,
         ):

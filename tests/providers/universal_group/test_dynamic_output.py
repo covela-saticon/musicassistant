@@ -93,6 +93,7 @@ async def test_existing_group_config_switches_formats(
             "values": {CONF_UGP_OUTPUT_FORMAT: option, CONF_GROUP_MEMBERS: ["m1", "m2"]},
         },
     )
+    assert isinstance(config, PlayerConfig)
     assert config.get_value(CONF_FLOW_MODE_SAMPLE_RATE) == FLOW_MODE_SAMPLE_RATE_BIT_PERFECT
     player.set_config(config)
     await player.on_config_updated()
@@ -110,7 +111,8 @@ async def test_same_group_format_in_both_directions(rates: tuple[int, ...]) -> N
     members = [_make_mock_player("m1"), _make_mock_player("m2")]
     player._attr_static_group_members = ["m1", "m2"]
     mass.players.get_player.side_effect = lambda pid, *_a, **_kw: {
-        m.player_id: m for m in [*members, player]
+        **{m.player_id: m for m in members},
+        player.player_id: player,
     }.get(pid)
     mass.players.iter_group_members.side_effect = lambda *_a, **_kw: iter(members)
     audio = _make_streams_audio()

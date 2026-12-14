@@ -41,6 +41,7 @@ from music_assistant.providers.spotify_connect.soloist.runtime import (
     SoloistCommandResult,
     SoloistDeviceChanged,
     SoloistEntity,
+    SoloistError,
     SoloistErrorMessage,
     SoloistEvent,
     SoloistOptionsChanged,
@@ -510,6 +511,60 @@ async def test_event_adaptation(data: Any, expected_type: BackendEventType) -> N
     await backend._handle_event(_event("test_event", data))
 
     assert [event.type for event in events] == [expected_type]
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_type"),
+    [
+        ("playing", BackendEventType.PLAYING),
+        ("paused", BackendEventType.PAUSED),
+        ("buffering", BackendEventType.BUFFERING),
+    ],
+)
+async def test_active_device_requests_playback_snapshot(
+    status: str, expected_type: BackendEventType
+) -> None:
+    """Recover a missing playback event from a state query without resuming paused media."""
+    backend, events = _make_backend()
+    client = MagicMock()
+
+    async def _request_state() -> None:
+        # The active-session notification must precede the snapshot response.
+        assert [event.type for event in events] == [BackendEventType.SESSION_ACTIVE]
+
+    client.get_state = AsyncMock(side_effect=_request_state)
+    backend._client = client
+
+    await backend._handle_event(_event("device_changed", SoloistDeviceChanged(is_active=True)))
+    client.get_state.assert_awaited_once()
+    assert [event.type for event in events] == [BackendEventType.SESSION_ACTIVE]
+
+    # The response arrives through the same websocket, not the command call.
+    await backend._handle_event(_event("playback_state", SoloistPlaybackState(status=status)))
+    assert [event.type for event in events] == [BackendEventType.SESSION_ACTIVE, expected_type]
+    client.play.assert_not_called()
+    client.get_state.assert_awaited_once()
+
+    await backend._handle_event(_event("device_changed", SoloistDeviceChanged(is_active=False)))
+    assert events[-1].type is BackendEventType.SESSION_INACTIVE
+    client.get_state.assert_awaited_once()
+
+
+async def test_state_request_failure_keeps_session_event() -> None:
+    """A failed snapshot request must not suppress the activation or subsequent events."""
+    backend, events = _make_backend()
+    client = MagicMock()
+    client.get_state = AsyncMock(side_effect=SoloistError("websocket closed"))
+    backend._client = client
+
+    await backend._handle_event(_event("device_changed", SoloistDeviceChanged(is_active=True)))
+    await backend._handle_event(_event("playback_state", SoloistPlaybackState(status="playing")))
+
+    client.get_state.assert_awaited_once()
+    assert [event.type for event in events] == [
+        BackendEventType.SESSION_ACTIVE,
+        BackendEventType.PLAYING,
+    ]
 
 
 async def test_account_takeover_is_a_session_change_not_an_auth_loss() -> None:

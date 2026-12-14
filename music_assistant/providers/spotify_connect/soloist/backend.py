@@ -873,7 +873,23 @@ class SoloistBackend(SpotifyConnectBackend):
                     options=_backend_options(event.data.options),
                 )
             )
-        await self._event_callback(self._translate_event(event))
+        normalized_event = self._translate_event(event)
+        await self._event_callback(normalized_event)
+        if normalized_event.type is BackendEventType.SESSION_ACTIVE and self._client is not None:
+            # A Connect transfer can activate the device without publishing the
+            # buffering-to-playing transition. Request the authoritative snapshot
+            # after marking the session active, rather than guessing that it is
+            # playing (a user may deliberately have transferred a paused track).
+            # get_state is fire-and-forget; its reply uses this same event loop.
+            self.logger.debug(
+                "Spotify handoff [%s]: requesting playback state on activation", self.name
+            )
+            try:
+                await self._client.get_state()
+            except (TimeoutError, OSError, ClientError, SoloistError) as err:
+                self.logger.debug(
+                    "Spotify handoff [%s]: playback state request failed: %s", self.name, err
+                )
 
     async def _handle_volume_changed(self, volume: int) -> None:
         """

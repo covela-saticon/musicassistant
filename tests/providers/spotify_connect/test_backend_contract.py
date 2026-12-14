@@ -349,7 +349,10 @@ async def test_playing_without_active_session_fires_no_play_media() -> None:
     assert daemon.pending_play_media_task is None
 
 
-async def test_paused_within_debounce_cancels_play_media(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("start_event", [BackendEventType.PLAYING, BackendEventType.BUFFERING])
+async def test_paused_within_debounce_cancels_play_media(
+    monkeypatch: pytest.MonkeyPatch, start_event: BackendEventType
+) -> None:
     """A 'paused' during the debounce window cancels the deferred play_media."""
     monkeypatch.setattr(provider_mod, "PLAY_MEDIA_DEBOUNCE_S", 5.0)
     backend = FakeBackend()
@@ -358,7 +361,7 @@ async def test_paused_within_debounce_cancels_play_media(monkeypatch: pytest.Mon
     )
     mass.players.get_player.return_value = MagicMock()
 
-    await provider._handle_backend_event(daemon, BackendEvent(BackendEventType.PLAYING))
+    await provider._handle_backend_event(daemon, BackendEvent(start_event))
     task = daemon.pending_play_media_task
     assert task is not None
     await asyncio.sleep(0)  # let the deferred fire enter its debounce sleep
@@ -367,6 +370,77 @@ async def test_paused_within_debounce_cancels_play_media(monkeypatch: pytest.Mon
     assert daemon.playing is False
     assert daemon.pending_play_media_task is None
     await task  # the deferred fire swallows the cancellation and exits
+    mass.player_queues.play_media.assert_not_called()
+
+
+async def test_active_buffering_starts_playback_without_playing_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transferred Soloist session can stay buffering until its consumer opens."""
+    monkeypatch.setattr(provider_mod, "PLAY_MEDIA_DEBOUNCE_S", 0.01)
+    backend = FakeBackend()
+    provider, daemon, mass = _make_provider(backend)
+    _player_with_volume(mass, 40)
+
+    await provider._handle_backend_event(daemon, BackendEvent(BackendEventType.BUFFERING))
+    assert not bool(daemon.playing)
+    assert not bool(daemon.pending_play_media_task)
+    await provider._handle_backend_event(daemon, BackendEvent(BackendEventType.SESSION_ACTIVE))
+    assert not bool(daemon.pending_play_media_task)
+
+    # The activation's state-query response is still buffering, not PLAYING.
+    await provider._handle_backend_event(daemon, BackendEvent(BackendEventType.BUFFERING))
+    task = daemon.pending_play_media_task
+    assert task is not None
+    assert daemon.playing is True
+    await provider._handle_backend_event(daemon, BackendEvent(BackendEventType.BUFFERING))
+    assert daemon.pending_play_media_task is task
+    await task
+    mass.player_queues.play_media.assert_awaited_once_with(_PLAYER_ID, _SOURCE_URI)
+
+    # The player can claim and open the source while Soloist still reports
+    # buffering; it must not need a second Spotify play/resume command.
+    _source_session(mass, _PLAYER_ID, "playback1")
+    await provider.on_source_selected(_PLAYER_ID, _PLAYER_ID, _PLAYER_ID, "stream1")
+    assert daemon.in_use_by_player == _PLAYER_ID
+    assert ("resume", None) not in backend.calls
+    await provider._handle_backend_event(daemon, BackendEvent(BackendEventType.PLAYING))
+    assert daemon.pending_play_media_task is task
+    mass.player_queues.play_media.assert_awaited_once()
+
+
+async def test_inactive_buffering_does_not_cancel_outgoing_stop() -> None:
+    """Account-wide buffering reports must not restart an inactive Connect target."""
+    backend = FakeBackend()
+    provider, daemon, mass = _make_provider(backend)
+    stop_task = asyncio.create_task(asyncio.sleep(3600))
+    daemon.pending_pause_stop_task = stop_task
+    try:
+        await provider._handle_backend_event(daemon, BackendEvent(BackendEventType.BUFFERING))
+        assert daemon.playing is False
+        assert daemon.pending_pause_stop_task is stop_task
+        assert not stop_task.done()
+        assert daemon.pending_play_media_task is None
+        mass.player_queues.play_media.assert_not_called()
+    finally:
+        stop_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await stop_task
+
+
+async def test_deferred_start_rechecks_active_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An inactive device's later account-wide playing event cannot revive a pending start."""
+    monkeypatch.setattr(provider_mod, "PLAY_MEDIA_DEBOUNCE_S", 0.01)
+    backend = FakeBackend()
+    provider, daemon, mass = _make_provider(backend, session_active=True)
+    await provider._handle_backend_event(daemon, BackendEvent(BackendEventType.BUFFERING))
+    task = daemon.pending_play_media_task
+    assert task is not None
+    await provider._handle_backend_event(daemon, BackendEvent(BackendEventType.SESSION_INACTIVE))
+    await provider._handle_backend_event(daemon, BackendEvent(BackendEventType.PLAYING))
+    assert daemon.playing is True
+    assert daemon.spotify_session_active is False
+    await task
     mass.player_queues.play_media.assert_not_called()
 
 

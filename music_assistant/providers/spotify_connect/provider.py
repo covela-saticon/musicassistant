@@ -156,9 +156,9 @@ class _PlayerDaemon:
     # the core's playback session (one selection of the source on a player) last
     # streamed to; a request for it again is the renderer reopening its stream
     streamed_playback_session_id: str | None = None
-    # tracks the backend's play/pause state from its 'playing' / 'paused' /
+    # tracks playback intent from 'playing' / active 'buffering' / 'paused' /
     # 'inactive' events; gates the resume kick in on_source_selected (skip if
-    # already playing) and the play_media trigger in the event handler.
+    # already starting or playing) and the play_media trigger in the event handler.
     playing: bool = False
     # True while MA is the active Spotify Connect device (set on 'active',
     # cleared on 'inactive'); gates get_stream_details and transport commands.
@@ -958,6 +958,7 @@ class SpotifyConnectProvider(PluginProvider):
             BackendEventType.SESSION_ACTIVE,
             BackendEventType.SESSION_INACTIVE,
             BackendEventType.PLAYING,
+            BackendEventType.BUFFERING,
             BackendEventType.PAUSED,
             BackendEventType.STOPPED,
             BackendEventType.CONNECTION_LOST,
@@ -1038,7 +1039,7 @@ class SpotifyConnectProvider(PluginProvider):
         except asyncio.CancelledError:
             self._log_handoff_state(daemon, "deferred start cancelled")
             return
-        if not daemon.playing or daemon.in_use_by_player:
+        if not daemon.playing or not daemon.spotify_session_active or daemon.in_use_by_player:
             self._log_handoff_state(daemon, "deferred start skipped")
             return
         self._log_handoff_state(daemon, "deferred start firing")
@@ -1142,7 +1143,14 @@ class SpotifyConnectProvider(PluginProvider):
             if prev_player_id:
                 self._schedule_pause_stop(daemon, prev_player_id)
             return
-        elif event.type is BackendEventType.PLAYING:
+        elif event.type is BackendEventType.PLAYING or (
+            event.type is BackendEventType.BUFFERING and daemon.spotify_session_active
+        ):
+            # Soloist can report buffering until MA opens the audio stream. An
+            # active buffering session therefore already has playback intent;
+            # do not send resume or wait for PLAYING before attaching its consumer.
+            # Ignore buffering on inactive devices: they can receive the same
+            # account-wide playback updates and must not cancel an outgoing stop.
             daemon.playing = True
             # A resume can arrive while the pause-stop is still in flight on a
             # slow player; cancel it so it doesn't kill the restarted stream.

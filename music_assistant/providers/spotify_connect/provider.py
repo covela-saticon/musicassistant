@@ -547,7 +547,20 @@ class SpotifyConnectProvider(PluginProvider):
         # reconnects would otherwise let an old request's late callback clear
         # the live claim of the new stream.
         if daemon.active_session_id != stream_session_id:
+            self.logger.debug(
+                "Spotify handoff [%s]: ignoring stale stream release from %s (owner=%s)",
+                daemon.publish_name,
+                owner_player_id,
+                daemon.in_use_by_player,
+            )
             return
+        self.logger.debug(
+            "Spotify handoff [%s]: releasing stream from %s (owner=%s, playing=%s)",
+            daemon.publish_name,
+            owner_player_id,
+            daemon.in_use_by_player,
+            daemon.playing,
+        )
         daemon.active_session_id = None
         if daemon.in_use_by_player == owner_player_id:
             daemon.in_use_by_player = None
@@ -920,6 +933,37 @@ class SpotifyConnectProvider(PluginProvider):
         else:
             self.logger.debug("Player %s stopped after pause", player_id)
 
+    def _log_handoff_state(self, daemon: _PlayerDaemon, action: str) -> None:
+        """Log the state that gates an externally triggered playback start."""
+        self.logger.debug(
+            "Spotify handoff [%s]: %s; playing=%s, session_active=%s, "
+            "owner=%s, active_player=%s, stream_claimed=%s, start_pending=%s, "
+            "stop_pending=%s",
+            daemon.publish_name,
+            action,
+            daemon.playing,
+            daemon.spotify_session_active,
+            daemon.in_use_by_player,
+            daemon.active_player_id,
+            daemon.active_session_id is not None,
+            daemon.pending_play_media_task is not None
+            and not daemon.pending_play_media_task.done(),
+            daemon.pending_pause_stop_task is not None
+            and not daemon.pending_pause_stop_task.done(),
+        )
+
+    def _log_handoff_event(self, daemon: _PlayerDaemon, event: BackendEvent) -> None:
+        """Log playback and session transitions before applying them."""
+        if event.type in (
+            BackendEventType.SESSION_ACTIVE,
+            BackendEventType.SESSION_INACTIVE,
+            BackendEventType.PLAYING,
+            BackendEventType.PAUSED,
+            BackendEventType.STOPPED,
+            BackendEventType.CONNECTION_LOST,
+        ):
+            self._log_handoff_state(daemon, f"event {event.type.value}")
+
     def _schedule_play_media(self, daemon: _PlayerDaemon) -> None:
         """Schedule playback when Spotify is active and no player owns the source."""
         if (
@@ -931,7 +975,9 @@ class SpotifyConnectProvider(PluginProvider):
                 and not daemon.pending_play_media_task.done()
             )
         ):
+            self._log_handoff_state(daemon, "start skipped")
             return
+        self._log_handoff_state(daemon, "start scheduled")
         daemon.pending_play_media_task = self.mass.create_task(
             self._deferred_play_media_fire(daemon)
         )
@@ -940,6 +986,7 @@ class SpotifyConnectProvider(PluginProvider):
         """Cancel any pending deferred play_media trigger."""
         task = daemon.pending_play_media_task
         if task is not None and not task.done():
+            self._log_handoff_state(daemon, "cancelling pending start")
             task.cancel()
         daemon.pending_play_media_task = None
 
@@ -968,6 +1015,7 @@ class SpotifyConnectProvider(PluginProvider):
         # the stop may have reached the player even when it was cancelled, so the stream can
         # still end after the resume: without its claim that does not release the session
         if daemon.active_session_id and daemon.active_session_id == daemon.stopped_session_id:
+            self._log_handoff_state(daemon, "dropping stopped stream claim")
             daemon.active_session_id = None
             daemon.in_use_by_player = None
 
@@ -988,9 +1036,12 @@ class SpotifyConnectProvider(PluginProvider):
         try:
             await asyncio.sleep(PLAY_MEDIA_DEBOUNCE_S)
         except asyncio.CancelledError:
+            self._log_handoff_state(daemon, "deferred start cancelled")
             return
         if not daemon.playing or daemon.in_use_by_player:
+            self._log_handoff_state(daemon, "deferred start skipped")
             return
+        self._log_handoff_state(daemon, "deferred start firing")
         # an explicitly selected player wins, else the daemon's own connected player
         target_player_id = daemon.active_player_id or daemon.player_id
         self.logger.info(
@@ -1005,6 +1056,7 @@ class SpotifyConnectProvider(PluginProvider):
 
     def _clear_active_player(self, daemon: _PlayerDaemon) -> None:
         """Clear the active player and reset playback state when a session ends."""
+        self._log_handoff_state(daemon, "clearing active player")
         prev_player_id = daemon.active_player_id
         source_session = (
             self.mass.players.get_audio_source_session(prev_player_id) if prev_player_id else None
@@ -1031,6 +1083,7 @@ class SpotifyConnectProvider(PluginProvider):
 
     async def _handle_backend_event(self, daemon: _PlayerDaemon, event: BackendEvent) -> None:
         """Dispatch a single normalized event received from a daemon's backend."""
+        self._log_handoff_event(daemon, event)
         if daemon.stop_called:
             # a deliberately stopped daemon (unload, rename restart, player removal)
             # must not schedule new work or tear down the whole provider from a

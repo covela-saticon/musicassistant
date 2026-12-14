@@ -948,7 +948,14 @@ class SoloistBackend(SpotifyConnectBackend):
         if isinstance(data, SoloistPlaybackState):
             # covers both the playback_state snapshot and the playback_changed delta
             self._cache_uris(track=data.item, context=data.context)
-            return self._make_event(_STATUS_EVENTS.get(data.status, BackendEventType.OTHER))
+            event_type = _STATUS_EVENTS.get(data.status, BackendEventType.OTHER)
+            self.logger.debug(
+                "Spotify handoff [%s]: Soloist playback status=%s -> %s",
+                self.name,
+                data.status,
+                event_type.value,
+            )
+            return self._make_event(event_type)
         if isinstance(data, SoloistTrackChanged) and data.item is not None:
             self._cache_uris(track=data.item)
             return self._make_event(BackendEventType.METADATA, metadata=_entity_metadata(data.item))

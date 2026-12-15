@@ -8,6 +8,10 @@
       "label": "Experimental live metadata",
       "description": "Try updating track metadata during continuous playback using the same DLNA stream URL. Some devices may interrupt playback. Enable only for testing and restart playback after changing this setting."
     },
+    "experimental_gapless_source": {
+      "label": "Experimental Spotify Connect gapless metadata",
+      "description": "Test separate FLAC streams with SetNextAVTransportURI, while keeping the Spotify Connect audio source alive. Only for single DLNA players configured for 24-bit FLAC. Track boundaries are approximate. Restart playback after changing this setting."
+    },
     "replace_pause_with_stop": {
       "label": "Replace Pause with Stop",
       "description": "Forces Music Assistant to stop playback instead of pausing. Enable for some legacy streamers which are unable to pause/resume playback when streaming uPnP/DLNA."

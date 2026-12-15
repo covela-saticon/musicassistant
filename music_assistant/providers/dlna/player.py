@@ -35,7 +35,6 @@ from music_assistant.models.player import DeviceInfo, Player
 from .constants import (
     COMMAND_REFRESH_DELAYS,
     CONF_COMBINE_ARTIST_TITLE,
-    CONF_EXPERIMENTAL_GAPLESS_SOURCE,
     CONF_EXPERIMENTAL_LIVE_METADATA,
     PLAYER_CONFIG_ENTRIES,
 )
@@ -366,28 +365,8 @@ class DLNAPlayer(Player):
             gapless.ready.set()
             self.update_state()
             return
-        live_enabled = self.get_config_value(CONF_EXPERIMENTAL_LIVE_METADATA, False)
-        if media.media_type == MediaType.AUDIO_SOURCE and self.get_config_value(
-            CONF_EXPERIMENTAL_GAPLESS_SOURCE, False
-        ):
-            # Never fall back to the disruptive same-URI experiment when the
-            # separate-stream experiment does not qualify.
-            live_enabled = False
-        live_candidate = self._is_live_metadata_candidate(media, url)
-        if media.media_type == MediaType.AUDIO_SOURCE:
-            self.logger.debug(
-                "DLNA audio source metadata on %s: live enabled=%s, candidate=%s, title=%r",
-                self.display_name,
-                live_enabled,
-                live_candidate,
-                title,
-            )
-        if live_candidate and live_enabled:
-            self._live_metadata_session = _LiveMetadataSession(
-                url=url,
-                media=replace(metadata),
-                last_identity=(metadata.title, metadata.artist),
-            )
+        # The old same-URI metadata experiment caused renderer interruptions.
+        # Do not start it, even if a legacy configuration still has it enabled.
         self.update_state()
         self._check_audio_source_metadata()
 

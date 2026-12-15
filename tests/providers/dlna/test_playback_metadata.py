@@ -92,3 +92,35 @@ def test_segment_duration_and_flac_tags() -> None:
         "-metadata", "artist=Artist",
         "-metadata", "album=Album",
     ]
+
+
+@pytest.mark.parametrize("kind", ["track", "flow", "live"])
+def test_didl_unicode_display_text(kind: str) -> None:
+    """DLNA can receive accented characters directly while XML stays valid."""
+    media = PlayerMedia(
+        uri="http://server/track.flac",
+        media_type={
+            "track": MediaType.TRACK,
+            "flow": MediaType.FLOW_STREAM,
+            "live": MediaType.AUDIO_SOURCE,
+        }[kind],
+        title="L’été & <soleil>",
+        artist="Beyoncé",
+        album="Música",
+        duration=180 if kind == "track" else None,
+        queue_item_id="track" if kind == "track" else None,
+    )
+    kwargs = {"include_stream_metadata": True, "combine_artist": True}
+    live_id = "segment" if kind == "live" else None
+    xml = create_didl_metadata(media, live_track_id=live_id, unicode_text=True, **kwargs)
+    assert "Beyoncé - L’été &amp; &lt;soleil&gt;" in xml
+    assert "&#233;" not in xml
+    root = ElementTree.fromstring(xml)
+    assert root.findtext(".//{*}title") == "Beyoncé - L’été & <soleil>"
+    assert root.findtext(".//{*}artist") == "Beyoncé"
+    assert root.findtext(".//{*}album") == "Música"
+    legacy_xml = create_didl_metadata(media, live_track_id=live_id, **kwargs)
+    assert "&#233;" in legacy_xml
+    assert ElementTree.fromstring(legacy_xml).findtext(".//{*}title") == (
+        root.findtext(".//{*}title")
+    )

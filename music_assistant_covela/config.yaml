@@ -32,6 +32,7 @@ backup_exclude:
   - .cache/*
   - library.db.backup
 stage: stable
+image: ghcr.io/covela-saticon/music-assistant-covela
 tmpfs: true
 options:
   log_level: info

@@ -1,12 +1,17 @@
 """DLNA metadata forwarding without changing transport behavior."""
 
 from unittest.mock import AsyncMock, patch
+from xml.etree import ElementTree
 
 import pytest
 from music_assistant_models.enums import MediaType
 from music_assistant_models.player import PlayerMedia
+from music_assistant_models.streamdetails import StreamMetadata
+
+from music_assistant.helpers.upnp import create_didl_metadata
 
 from music_assistant.providers.dlna.constants import CONF_COMBINE_ARTIST_TITLE
+from music_assistant.providers.dlna.gapless_source import GaplessAudioSource
 from tests.providers.dlna.test_device_state import _mock_device, _player
 
 
@@ -52,3 +57,38 @@ async def test_play_media_sends_metadata_to_device(combine: bool) -> None:
     assert "DLNA.ORG_FLAGS=01700000000000000000000000000000" in xml
     assert 'duration="' not in xml
     assert media.title == "Song"
+
+
+def test_segment_metadata_uses_duration_and_realtime_flags() -> None:
+    """A live track can advertise its duration without claiming a finite byte length."""
+    media = PlayerMedia(
+        uri="http://server/segment.flac",
+        media_type=MediaType.AUDIO_SOURCE,
+        title="Song",
+        artist="Artist",
+        album="Album",
+        stream_duration=125,
+    )
+    xml = create_didl_metadata(media, live_track_id="segment", include_stream_metadata=True)
+    res = ElementTree.fromstring(xml).find(".//{*}res")
+    assert res is not None
+    assert res.attrib["duration"] == "00:02:05"
+    assert "size" not in res.attrib
+    assert "DLNA.ORG_FLAGS=01700000000000000000000000000000" in res.attrib["protocolInfo"]
+    assert 'duration="' not in create_didl_metadata(media, include_stream_metadata=True)
+    media.stream_duration = None
+    assert 'duration="' not in create_didl_metadata(media, live_track_id="segment")
+
+
+def test_segment_duration_and_flac_tags() -> None:
+    """Track position determines the remaining duration and the encoder receives tags."""
+    metadata = StreamMetadata(title="Song", duration=180, elapsed_time=25)
+    assert GaplessAudioSource._remaining_duration(metadata) == 155
+    metadata.elapsed_time = 180
+    assert GaplessAudioSource._remaining_duration(metadata) is None
+    media = PlayerMedia(uri="test", title="Song", artist="Artist", album="Album")
+    assert GaplessAudioSource._flac_tags(media) == [
+        "-metadata", "title=Song",
+        "-metadata", "artist=Artist",
+        "-metadata", "album=Album",
+    ]

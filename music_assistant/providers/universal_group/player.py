@@ -428,6 +428,7 @@ class UniversalGroupPlayer(Player):
                             queue_session_id=self.stream.session_id,
                             custom_data={
                                 "ugp_player_id": self.player_id,
+                                "ugp_gapless_initial": True,
                             },
                         ),
                     )
@@ -539,6 +540,10 @@ class UniversalGroupPlayer(Player):
     def _dynamic_session(self) -> bool:
         """Return whether the current session uses dynamic output/restart rules."""
         return self._dynamic_output or self._source_based_session
+
+    def get_session_output_format(self) -> tuple[AudioFormat, str]:
+        """Return the pinned group output for downstream renderers."""
+        return self._session_output_format()
 
     def _session_output_format(self) -> tuple[AudioFormat, str]:
         """Return the format pinned when playback started, for every member."""

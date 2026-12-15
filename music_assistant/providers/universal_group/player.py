@@ -36,6 +36,7 @@ from music_assistant.constants import (
 )
 from music_assistant.controllers.players.constants import PlayerLockPurpose
 from music_assistant.controllers.streams.audio_processing import get_media_session_id
+from music_assistant.controllers.streams.constants import get_radio_output_codec
 from music_assistant.helpers.audio import get_mime_type
 from music_assistant.helpers.util import TaskManager
 from music_assistant.models.player import DeviceInfo, Player, PlayerMedia
@@ -81,6 +82,7 @@ class UniversalGroupPlayer(Player):
         super().__init__(provider, player_id)
         self.stream: UGPStream | None = None
         self._stream_token = ""
+        self._active_output_format: tuple[AudioFormat, str] | None = None
         # the default name, not the custom one: display_name already prefers the
         # custom name, while update_state persists this one as the default name
         self._attr_name = (
@@ -321,7 +323,11 @@ class UniversalGroupPlayer(Player):
         # Select one format for the whole flow. Reuse Stable's own sample-rate
         # selection and restart rules (including unsupported source rates).
         sample_rate = 44100
-        if self._dynamic_output:
+        radio_codec = get_radio_output_codec(self.mass, media.media_type)
+        output_option = cast("str", self.config.get_value(CONF_UGP_OUTPUT_FORMAT, UGP_OUTPUT_MP3))
+        if radio_codec == ContentType.MP3:
+            output_option = UGP_OUTPUT_MP3
+        elif self._dynamic_output:
             start_item = (
                 self.mass.player_queues.get_item(media.source_id, media.queue_item_id)
                 if media.source_id and media.queue_item_id
@@ -335,12 +341,16 @@ class UniversalGroupPlayer(Player):
                 fallback_sample_rate=44100,
             )
             sample_rate = selected.sample_rate
+        if self._dynamic_output or radio_codec is not None:
             self._stream_token = uuid4().hex
-        output_format, fmt_str = resolve_ugp_output_format(
-            cast("str", self.config.get_value(CONF_UGP_OUTPUT_FORMAT, UGP_OUTPUT_MP3)),
-            sample_rate,
+        else:
+            self._stream_token = ""
+        output_format, fmt_str = self._active_output_format = resolve_ugp_output_format(
+            output_option, sample_rate
         )
-        if self._dynamic_output:
+        if radio_codec is not None:
+            self.logger.info("Universal group radio output: %s", fmt_str.upper())
+        elif self._dynamic_output:
             self.logger.info(
                 "Universal group output: FLAC %s Hz / 24-bit", output_format.sample_rate
             )
@@ -424,9 +434,7 @@ class UniversalGroupPlayer(Player):
             # session-lifecycle refactor (groups now have `_attr_powered=None`
             # unless the user assigned Fake control).
             if self.stream and not self.stream.done:
-                _, fmt_str = resolve_ugp_output_format(
-                    cast("str", self.config.get_value(CONF_UGP_OUTPUT_FORMAT, UGP_OUTPUT_MP3))
-                )
+                _, fmt_str = self._session_output_format()
                 base_url = f"{self.mass.streams.base_url}/ugp/{self.player_id}.{fmt_str}"
                 # Use internal handler to get protocol selection and avoid redirect
                 await self._play_media_on_member(
@@ -486,9 +494,20 @@ class UniversalGroupPlayer(Player):
             UGP_OUTPUT_FLAC_DYNAMIC_24
         )
 
+    def _session_output_format(self) -> tuple[AudioFormat, str]:
+        """Return the format pinned when the current stream started."""
+        if self._active_output_format is not None:
+            return self._active_output_format
+        return resolve_ugp_output_format(
+            cast("str", self.config.get_value(CONF_UGP_OUTPUT_FORMAT, UGP_OUTPUT_MP3)),
+            self.stream.base_pcm_format.sample_rate
+            if self.stream and self._dynamic_output
+            else 44100,
+        )
+
     async def _play_media_on_member(self, player_id: str, media: PlayerMedia) -> None:
         """Play media directly on a group member under its playback lock."""
-        if self._dynamic_output:
+        if self._stream_token:
             media.uri += f"&session={self._stream_token}"
         async with self.mass.players.get_player_lock(player_id, PlayerLockPurpose.PLAYBACK):
             await self.mass.players._handle_play_media(player_id, media)
@@ -654,9 +673,8 @@ class UniversalGroupPlayer(Player):
         """Serve the UGP (multi-client) flow stream audio to a player."""
         ugp_player_id = request.path.rsplit(".")[0].rsplit("/")[-1]
         # child_player_id is optional and only used for per-member DSP — never to
-        # decide the output codec/rate. The output format is dictated by the UGP
-        # player's own CONF_UGP_OUTPUT_FORMAT so every member receives an identical
-        # encoded stream.
+        # decide the output codec/rate. The format is pinned for the active session
+        # so every member receives the same codec and sample format.
         child_player_id = request.query.get("player_id")
 
         if not (ugp_player := self.mass.players.get_player(ugp_player_id)):
@@ -664,13 +682,14 @@ class UniversalGroupPlayer(Player):
         stream = self.stream
         if not stream or stream.done:
             raise web.HTTPNotFound(body=f"There is no active UGP stream for {ugp_player_id}!")
-        if self._dynamic_output and request.query.get("session") != self._stream_token:
+        if request.query.get("session", "") != self._stream_token:
             raise web.HTTPNotFound(reason="No matching active UGP stream")
 
-        output_format, output_format_str = resolve_ugp_output_format(
-            cast("str", self.config.get_value(CONF_UGP_OUTPUT_FORMAT, UGP_OUTPUT_MP3)),
-            stream.base_pcm_format.sample_rate if self._dynamic_output else 44100,
-        )
+        output_format, output_format_str = self._session_output_format()
+        if self._active_output_format is not None and not request.path.endswith(
+            f".{output_format_str}"
+        ):
+            raise web.HTTPNotFound(reason="Output codec does not match the active UGP stream")
         headers = {
             **DEFAULT_STREAM_HEADERS,
             "contentFeatures.dlna.org": DLNA_CONTENT_FEATURES_REALTIME,
@@ -700,7 +719,7 @@ class UniversalGroupPlayer(Player):
         await resp.prepare(request)
 
         # return early if this is not a GET request
-        if request.method != "GET" or (self._dynamic_output and self.stream is not stream):
+        if request.method != "GET" or self.stream is not stream:
             return resp
 
         self.logger.debug(

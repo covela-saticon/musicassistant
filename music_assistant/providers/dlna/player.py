@@ -35,6 +35,7 @@ from music_assistant.models.player import DeviceInfo, Player
 from .constants import (
     COMMAND_REFRESH_DELAYS,
     CONF_COMBINE_ARTIST_TITLE,
+    CONF_EXPERIMENTAL_GAPLESS_SOURCE,
     CONF_EXPERIMENTAL_LIVE_METADATA,
     PLAYER_CONFIG_ENTRIES,
 )
@@ -325,6 +326,14 @@ class DLNAPlayer(Player):
             metadata, url, combine_artist=combine_artist, include_stream_metadata=True
         )
         title = display_title(metadata, combine_artist) or media.uri
+        self.logger.debug(
+            "DLNA initial metadata on %s: media=%s, combine=%s, title=%r, artist=%r",
+            self.display_name,
+            media.media_type,
+            combine_artist,
+            title,
+            metadata.artist,
+        )
         # optimistically set the state here to help in case of a player
         # that is slow or failing to report state changes.
         prev_state = self._attr_playback_state
@@ -345,6 +354,12 @@ class DLNAPlayer(Player):
             self.update_state()
             return
         live_enabled = self.get_config_value(CONF_EXPERIMENTAL_LIVE_METADATA, False)
+        if media.media_type == MediaType.AUDIO_SOURCE and self.get_config_value(
+            CONF_EXPERIMENTAL_GAPLESS_SOURCE, False
+        ):
+            # Never fall back to the disruptive same-URI experiment when the
+            # separate-stream experiment does not qualify.
+            live_enabled = False
         live_candidate = self._is_live_metadata_candidate(media, url)
         if media.media_type == MediaType.AUDIO_SOURCE:
             self.logger.debug(

@@ -21,6 +21,23 @@
       "label": "Published IP address",
       "description": "This IP address is communicated to players where to find this server.\nThe default \"auto\" automatically selects the server's primary IP address at startup.\nSet an explicit IP address if the auto-detected one cannot be reached by players on the local network (for example when running in Docker with bridged networking), otherwise audio streaming will not work."
     },
+    "automatic_output_codec": {
+      "label": "Automatic output format",
+      "description": "Choose the output codec from the source for compatible HTTP players and Universal Groups. FLAC uses 24-bit at 44.1 or 48 kHz where supported. AAC can be kept as AAC or converted to MP3 for compatibility. Live plugin sources and native PCM-only protocols keep their normal output settings. Codec changes between tracks restart continuous streams.",
+      "options": {
+        "player_default": "Use player setting",
+        "auto_aac": "Automatic (AAC supported)",
+        "auto_mp3": "Automatic (convert AAC to MP3)"
+      }
+    },
+    "radio_output_codec": {
+      "label": "Radio output format",
+      "description": "Optionally force MP3 only for internet radio. Otherwise follow the normal automatic or player output setting.",
+      "options": {
+        "player_default": "Use normal output setting",
+        "mp3": "MP3"
+      }
+    },
     "volume_normalization_radio": {
       "label": "Volume normalization method for radio streams"
     },

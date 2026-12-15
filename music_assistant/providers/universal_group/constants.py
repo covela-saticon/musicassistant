@@ -33,6 +33,7 @@ IDLE_GRACE_SECONDS: Final[float] = 10.0
 CONF_UGP_OUTPUT_FORMAT: Final[str] = "ugp_output_format"
 
 UGP_OUTPUT_MP3: Final[str] = "mp3"
+UGP_OUTPUT_AAC: Final[str] = "aac"
 UGP_OUTPUT_FLAC_44100_16: Final[str] = "flac_44100_16"
 UGP_OUTPUT_FLAC_48000_24: Final[str] = "flac_48000_24"
 UGP_OUTPUT_FLAC_DYNAMIC_24: Final[str] = "flac_dynamic_24"
@@ -50,6 +51,10 @@ UGP_OUTPUT_FORMATS: Final[dict[str, tuple[AudioFormat, str]]] = {
             bit_rate=DEFAULT_MP3_BIT_RATE,
         ),
         "mp3",
+    ),
+    UGP_OUTPUT_AAC: (
+        AudioFormat(content_type=ContentType.AAC, codec_type=ContentType.AAC, bit_rate=256),
+        "aac",
     ),
     UGP_OUTPUT_FLAC_44100_16: (
         AudioFormat(content_type=ContentType.FLAC, sample_rate=44100, bit_depth=16),

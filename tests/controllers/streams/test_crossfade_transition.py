@@ -16,6 +16,11 @@ from music_assistant_models.media_items import AudioFormat
 from music_assistant.controllers.streams import audio as audio_module
 from music_assistant.controllers.streams.audio import StreamsAudio
 from music_assistant.controllers.streams.audio_buffer import AudioBuffer
+from music_assistant.controllers.streams.output_policy import (
+    OUTPUT_AUTO_AAC,
+    OUTPUT_PLAYER_DEFAULT,
+    OutputPolicy,
+)
 from music_assistant.controllers.streams.smart_fades.fades import StandardCrossFade
 
 if TYPE_CHECKING:
@@ -663,3 +668,39 @@ async def test_disable_crossfade_mid_session_applies_at_next_transition(
         ("item-2", CrossfadeMode.DISABLED),
     ]
     assert emitted == TEST_PCM_FORMAT.pcm_sample_size * 60
+
+
+async def test_auto_codec_change_restarts_flow_at_track_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A codec change with the same sample rate closes the old flow before the next track."""
+    first_item = _queue_item("item-1", "MP3")
+    second_item = _queue_item("item-2", "FLAC")
+    first_item.streamdetails.audio_format = AudioFormat(
+        content_type=ContentType.MP3, sample_rate=8000
+    )
+    second_item.streamdetails.audio_format = AudioFormat(
+        content_type=ContentType.FLAC, sample_rate=8000
+    )
+    audio, queue, mass = _flow_audio(
+        monkeypatch,
+        next_item=second_item,
+        load_next=[second_item, QueueEmpty],
+        crossfade_mode=CrossfadeMode.DISABLED,
+    )
+    opened, _, _ = _install_item_streams(monkeypatch, audio, {"item-1": 20, "item-2": 20})
+    policy = OutputPolicy(OUTPUT_AUTO_AAC, OUTPUT_PLAYER_DEFAULT, ContentType.FLAC)
+    stream = audio.get_queue_flow_stream(
+        cast("Any", queue),
+        cast("Any", first_item),
+        TEST_PCM_FORMAT,
+        session_id="session-1",
+        output_policy=policy,
+        output_codec=ContentType.MP3,
+    )
+    assert await _drain(stream) == TEST_PCM_FORMAT.pcm_sample_size * 20
+    assert opened == ["item-1"]
+    assert [
+        entry.queue_item_id
+        for entry in mass.player_queues.queue_data.return_value.flow_mode_stream_log
+    ] == ["item-1"]

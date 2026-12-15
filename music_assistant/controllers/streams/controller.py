@@ -100,6 +100,16 @@ from music_assistant.controllers.streams.live_announcements import (
     LIVE_ANNOUNCEMENT_STREAM_PATH,
     LiveAnnouncementManager,
 )
+from music_assistant.controllers.streams.output_policy import (
+    CONF_AUTO_OUTPUT_CODEC,
+    CONF_RADIO_OUTPUT_CODEC,
+    OUTPUT_AUTO_AAC,
+    OUTPUT_AUTO_MP3,
+    OUTPUT_PLAYER_DEFAULT,
+    OutputPolicy,
+    get_http_output_policy,
+    get_source_format,
+)
 from music_assistant.helpers.api import api_command
 from music_assistant.helpers.audio import (
     calculate_content_length,
@@ -434,6 +444,24 @@ class StreamsController(CoreController):
                 category="playback",
             ),
             ConfigEntry(
+                key=CONF_AUTO_OUTPUT_CODEC,
+                type=ConfigEntryType.STRING,
+                default_value=OUTPUT_PLAYER_DEFAULT,
+                options=[
+                    ConfigValueOption(OUTPUT_PLAYER_DEFAULT),
+                    ConfigValueOption(OUTPUT_AUTO_AAC),
+                    ConfigValueOption(OUTPUT_AUTO_MP3),
+                ],
+                category="playback",
+            ),
+            ConfigEntry(
+                key=CONF_RADIO_OUTPUT_CODEC,
+                type=ConfigEntryType.STRING,
+                default_value=OUTPUT_PLAYER_DEFAULT,
+                options=[ConfigValueOption(OUTPUT_PLAYER_DEFAULT), ConfigValueOption("mp3")],
+                category="playback",
+            ),
+            ConfigEntry(
                 key=CONF_VOLUME_NORMALIZATION_RADIO,
                 type=ConfigEntryType.STRING,
                 default_value=DEFAULT_VOLUME_NORMALIZATION_MODE,
@@ -631,10 +659,25 @@ class StreamsController(CoreController):
                 protocol_player.config.get_value(CONF_PREFER_WAV_FOR_LIVE_SOURCES, default=False),
             )
         )
+        configured_codec = ContentType.try_parse(conf_output_codec)
+        policy = get_http_output_policy(self.mass, protocol_player, configured_codec)
+        source_format = (
+            get_source_format(self.mass, media) if policy.uses_source(media.media_type) else None
+        )
         output_codec = (
             ContentType.WAV
             if prefer_wav_for_live_sources
-            else ContentType.try_parse(conf_output_codec)
+            else policy.select(media.media_type, source_format)
+        )
+        self.logger.debug(
+            "Output codec for player %s: media=%s source=%s configured=%s auto=%s radio=%s selected=%s",
+            player_id,
+            media.media_type,
+            source_format,
+            configured_codec,
+            policy.mode,
+            policy.radio_mode,
+            output_codec,
         )
         fmt = output_codec.value
         # handle raw pcm without exact format specifiers
@@ -882,12 +925,26 @@ class StreamsController(CoreController):
                 )
                 crossfade_mode = CrossfadeMode.DISABLED
 
-            # pick output format based on the streamdetails and player capabilities
+            # Pick the output rate from source-aware preferences, if the advertised
+            # codec is actually the one selected by the policy.
+            output_policy = get_http_output_policy(
+                self.mass,
+                player,
+                ContentType.try_parse(
+                    cast("str", player.config.get_value(CONF_OUTPUT_CODEC, "flac"))
+                ),
+            )
+            automatic_flac = (
+                output_policy.uses_source(queue_item.media_type)
+                and output_policy.select_item(queue_item) == ContentType.FLAC
+                and ContentType.try_parse(request.match_info["fmt"]) == ContentType.FLAC
+            )
             pcm_format = await self.audio.select_pcm_format(
                 player=player,
                 streamdetails=queue_item.streamdetails,
                 crossfade_enabled=crossfade_mode != CrossfadeMode.DISABLED,
                 overlay_active=(queue_item.media_type == MediaType.RADIO and overlay_active(queue)),
+                automatic_flac=automatic_flac,
             )
             output_format = await self.audio.get_output_format(
                 output_format_str=request.match_info["fmt"],
@@ -895,6 +952,7 @@ class StreamsController(CoreController):
                 content_sample_rate=pcm_format.sample_rate,
                 content_bit_depth=pcm_format.bit_depth,
                 media_type=queue_item.media_type,
+                source_based_output=automatic_flac,
             )
 
             # prepare request, add some DLNA/UPNP compatible headers
@@ -1312,7 +1370,18 @@ class StreamsController(CoreController):
         if not start_queue_item:
             raise web.HTTPNotFound(reason=f"Unknown Queue item: {start_queue_item_id}")
 
-        # select the PCM format for the flow stream, anchored on the first track
+        # Select the PCM format for the flow stream, anchored on the first track.
+        output_policy = get_http_output_policy(
+            self.mass,
+            player,
+            ContentType.try_parse(cast("str", player.config.get_value(CONF_OUTPUT_CODEC, "flac"))),
+        )
+        requested_codec = ContentType.try_parse(request.match_info["fmt"])
+        source_based_output = (
+            output_policy.uses_source(start_queue_item.media_type)
+            and output_policy.select_item(start_queue_item) == requested_codec
+        )
+        automatic_flac = source_based_output and requested_codec == ContentType.FLAC
         crossfade_mode = (
             self.get_crossfade_mode(queue)
             if start_queue_item.media_type == MediaType.TRACK
@@ -1323,6 +1392,7 @@ class StreamsController(CoreController):
             start_streamdetails=start_queue_item.streamdetails,
             crossfade_enabled=crossfade_mode != CrossfadeMode.DISABLED,
             overlay_active=overlay_active(queue),
+            automatic_flac=automatic_flac,
         )
 
         # work out output format/details
@@ -1332,6 +1402,7 @@ class StreamsController(CoreController):
             content_sample_rate=flow_pcm_format.sample_rate,
             content_bit_depth=flow_pcm_format.bit_depth,
             media_type=start_queue_item.media_type,
+            source_based_output=automatic_flac,
         )
         # work out ICY metadata support
         icy_preference = self.mass.config.get_raw_player_config_value(
@@ -1402,6 +1473,8 @@ class StreamsController(CoreController):
             session_id=session_id,
             protocol_player=player,
             consumer_connected=lambda: request.transport is not None,
+            output_policy=output_policy if source_based_output else None,
+            output_codec=output_format.content_type,
         )
         if overlay_active(queue):
             flow_stream = self.audio.get_overlay_mixed_stream(queue, flow_stream, flow_pcm_format)
@@ -1601,6 +1674,8 @@ class StreamsController(CoreController):
         pcm_format: AudioFormat,
         player_id: str | None = None,
         force_flow_mode: bool = False,
+        output_policy: OutputPolicy | None = None,
+        output_codec: ContentType | None = None,
     ) -> AsyncGenerator[bytes]:
         """
         Get a stream of the given media as raw PCM audio.
@@ -1614,6 +1689,8 @@ class StreamsController(CoreController):
             if flow mode should be used based on the player's capabilities.
         :param force_flow_mode: Force flow mode regardless of player capabilities.
             Used for multi-client streaming scenarios that require continuous streams.
+        :param output_policy: Optional source-based codec policy for an encoded group session.
+        :param output_codec: The encoded output codec of that group session.
         """
         # select audio source
         if media.media_type == MediaType.ANNOUNCEMENT:
@@ -1699,6 +1776,8 @@ class StreamsController(CoreController):
                     pcm_format=pcm_format,
                     session_id=queue_session_id,
                     protocol_player=protocol_player,
+                    output_policy=output_policy,
+                    output_codec=output_codec,
                 )
                 if overlay_active(queue):
                     flow_stream = self.audio.get_overlay_mixed_stream(

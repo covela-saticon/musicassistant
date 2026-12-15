@@ -118,6 +118,7 @@ from music_assistant.controllers.streams.constants import (
     STREAMDETAILS_INBAND_TITLE_KEY,
 )
 from music_assistant.controllers.streams.ogg_handler import get_chained_ogg_stream
+from music_assistant.controllers.streams.output_policy import OutputPolicy, source_flac_rates
 from music_assistant.controllers.streams.smart_fades import SmartFadesMixer
 from music_assistant.controllers.streams.smart_fades.fades import SmartFade, StandardCrossFade
 from music_assistant.controllers.streams.smart_fades.helpers import SMART_CROSSFADE_DURATION
@@ -1244,6 +1245,7 @@ class StreamsAudio:
         content_sample_rate: int,
         content_bit_depth: int,
         media_type: MediaType = MediaType.UNKNOWN,
+        source_based_output: bool = False,
     ) -> AudioFormat:
         """Parse (player specific) output format details for given format string."""
         content_type: ContentType = ContentType.try_parse(output_format_str)
@@ -1266,6 +1268,12 @@ class StreamsAudio:
         if media_type not in (MediaType.TRACK, MediaType.AUDIO_SOURCE, MediaType.FLOW_STREAM):
             # no point in having a higher bit depth for non-track media types (e.g. TTS, radio)
             output_bit_depth = min(output_bit_depth, 16)
+        if source_based_output and content_type == ContentType.FLAC:
+            # The Block-compatible 24-bit policy is limited to pairs the player supports.
+            rates_24 = source_flac_rates(player)
+            if rates_24:
+                output_sample_rate = _snap_supported_rate_up(content_sample_rate, rates_24)
+                output_bit_depth = 24
         if output_format_str == "pcm":
             content_type = ContentType.from_bit_depth(output_bit_depth)
 
@@ -1285,6 +1293,7 @@ class StreamsAudio:
         streamdetails: StreamDetails,
         crossfade_enabled: bool,
         overlay_active: bool = False,
+        automatic_flac: bool = False,
     ) -> AudioFormat:
         """
         Select the internal PCM format for streaming a single queue item.
@@ -1301,6 +1310,7 @@ class StreamsAudio:
         :param streamdetails: Stream details for the current item.
         :param crossfade_enabled: Whether crossfade is enabled for this stream.
         :param overlay_active: Whether an audio overlay will be mixed into this stream.
+        :param automatic_flac: Follow the source's compatible 44.1/48 kHz family.
         """
         if streamdetails.media_type == MediaType.AUDIO_SOURCE:
             return self._select_audio_source_pcm_format(player, streamdetails)
@@ -1313,6 +1323,10 @@ class StreamsAudio:
             (r for r in supported_sample_rates if r <= streamdetails.audio_format.sample_rate),
             default=min(supported_sample_rates),
         )
+        if automatic_flac and (rates_24 := source_flac_rates(player)):
+            output_sample_rate = _snap_supported_rate_up(
+                streamdetails.audio_format.sample_rate, rates_24
+            )
         content_type, bit_depth = self._pick_pcm_bit_depth(
             (player,),
             streamdetails,
@@ -1340,6 +1354,7 @@ class StreamsAudio:
         overlay_active: bool = False,
         fallback_sample_rate: int | None = None,
         output_players: Iterable[Player] | None = None,
+        automatic_flac: bool = False,
     ) -> AudioFormat:
         """
         Select the internal PCM format for a Queue Flow Mode stream.
@@ -1365,6 +1380,7 @@ class StreamsAudio:
         :param fallback_sample_rate: Preferred rate when the first item format is unknown.
         :param output_players: All players consuming the shared PCM stream. Their common
             sample rates and processing requirements determine the session format.
+        :param automatic_flac: Follow the source's compatible 44.1/48 kHz family.
         """
         players = tuple(output_players) if output_players is not None else (player,)
         if not players:
@@ -1391,6 +1407,12 @@ class StreamsAudio:
             "str",
             player.config.get_value(CONF_FLOW_MODE_SAMPLE_RATE, FLOW_MODE_SAMPLE_RATE_SMART),
         )
+
+        if automatic_flac and (
+            rates_24 := set.intersection(*(set(source_flac_rates(item)) for item in players))
+        ):
+            supported_sample_rates = sorted(rates_24)
+            flow_mode_conf = FLOW_MODE_SAMPLE_RATE_BIT_PERFECT
 
         if flow_mode_conf == FLOW_MODE_SAMPLE_RATE_HIGHEST:
             output_sample_rate = max(supported_sample_rates)
@@ -2276,6 +2298,8 @@ class StreamsAudio:
         session_id: str | None = None,
         protocol_player: Player | None = None,
         consumer_connected: Callable[[], bool] | None = None,
+        output_policy: OutputPolicy | None = None,
+        output_codec: ContentType | None = None,
     ) -> AsyncGenerator[bytes]:
         """
         Get a flow stream of all tracks in the queue as raw PCM audio.
@@ -2293,6 +2317,8 @@ class StreamsAudio:
         :param consumer_connected: Reports whether the consumer of this stream is still
             connected; once it reports False, the stream ends before its next item and
             does not report the queue completed.
+        :param output_policy: Source-based codec policy pinned for the current flow.
+        :param output_codec: Encoded output codec pinned for the current flow.
         """
         # ruff: noqa: PLR0915
         assert pcm_format.content_type.is_pcm()
@@ -2356,6 +2382,17 @@ class StreamsAudio:
         flow_mode_sample_rate_conf, flow_supported_sample_rates = self._flow_restart_context(
             queue.queue_id, protocol_player
         )
+        if (
+            output_policy is not None
+            and output_codec == ContentType.FLAC
+            and output_policy.uses_source(start_queue_item.media_type)
+            and (
+                rendering_player := protocol_player or self.mass.players.get_player(queue.queue_id)
+            )
+            and (rates_24 := source_flac_rates(rendering_player))
+        ):
+            flow_mode_sample_rate_conf = FLOW_MODE_SAMPLE_RATE_BIT_PERFECT
+            flow_supported_sample_rates = rates_24
         # note: get_crossfade_mode() already falls back to standard when smart fades aren't
         # available (no analysis provider / minimal buffer), so crossfade_mode is safe to use.
         self.logger.info(
@@ -2407,6 +2444,20 @@ class StreamsAudio:
                     if _consumer_left():
                         return
 
+                if (
+                    queue_track is not start_queue_item
+                    and queue_track.streamdetails is not None
+                    and output_policy is not None
+                    and output_codec is not None
+                    and output_policy.select_item(queue_track) != output_codec
+                ):
+                    self.logger.info(
+                        "Output codec change %s -> %s for %s - restarting flow stream",
+                        output_codec,
+                        output_policy.select_item(queue_track),
+                        queue_track.name,
+                    )
+                    break
                 if self._flow_stream_needs_restart(
                     queue_track,
                     pcm_format,

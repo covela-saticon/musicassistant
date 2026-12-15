@@ -366,7 +366,12 @@ class RadioBrowserProvider(MusicProvider):
                 provider=self.domain,
                 item_id=item_id,
                 audio_format=AudioFormat(
-                    content_type=ContentType.try_parse(stream.codec),
+                    content_type=(
+                        ContentType.AAC
+                        if str(stream.codec).lower().replace(" ", "")
+                        in ("aac+", "aac++", "he-aac", "he-aacv2")
+                        else ContentType.try_parse(stream.codec)
+                    ),
                     bit_rate=stream.bitrate or None,
                 ),
                 media_type=MediaType.RADIO,

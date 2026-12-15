@@ -12,6 +12,10 @@
       "label": "Experimental Spotify Connect gapless metadata",
       "description": "Test separate FLAC streams with SetNextAVTransportURI, while keeping the Spotify Connect audio source alive. Only for single DLNA players configured for 24-bit FLAC. Track boundaries are approximate. Restart playback after changing this setting."
     },
+    "experimental_gapless_group": {
+      "label": "Experimental Universal Group gapless metadata",
+      "description": "Separately enable experimental DLNA group handoffs. Requires the single-player gapless option and 24-bit FLAC with forced content length. May cause older renderers to stop responding; keep disabled for normal group playback."
+    },
     "replace_pause_with_stop": {
       "label": "Replace Pause with Stop",
       "description": "Forces Music Assistant to stop playback instead of pausing. Enable for some legacy streamers which are unable to pause/resume playback when streaming uPnP/DLNA."

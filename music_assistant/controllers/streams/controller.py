@@ -86,14 +86,17 @@ from music_assistant.controllers.streams.constants import (
     CONF_ALLOW_CROSSFADE_SAME_ALBUM,
     CONF_BUFFER_SIZE,
     CONF_BUFFER_SIZE_DEFAULT,
+    CONF_RADIO_OUTPUT_CODEC,
     CONF_SMART_FADES_LOG_LEVEL,
     DEFAULT_PORT,
     DEFAULT_VOLUME_NORMALIZATION_MODE,
     FLOW_STREAM_MAX_LEAD_OUT_SECONDS,
     OUTCOME_ONLY_NORMALIZATION_MODES,
+    RADIO_OUTPUT_PLAYER_DEFAULT,
     BufferSize,
     PacingProfile,
     get_available_buffer_sizes,
+    get_radio_output_codec,
     output_pacing_args,
 )
 from music_assistant.controllers.streams.live_announcements import (
@@ -434,6 +437,16 @@ class StreamsController(CoreController):
                 category="playback",
             ),
             ConfigEntry(
+                key=CONF_RADIO_OUTPUT_CODEC,
+                type=ConfigEntryType.STRING,
+                default_value=RADIO_OUTPUT_PLAYER_DEFAULT,
+                options=[
+                    ConfigValueOption(RADIO_OUTPUT_PLAYER_DEFAULT),
+                    ConfigValueOption(ContentType.MP3.value),
+                ],
+                category="playback",
+            ),
+            ConfigEntry(
                 key=CONF_VOLUME_NORMALIZATION_RADIO,
                 type=ConfigEntryType.STRING,
                 default_value=DEFAULT_VOLUME_NORMALIZATION_MODE,
@@ -631,7 +644,7 @@ class StreamsController(CoreController):
                 protocol_player.config.get_value(CONF_PREFER_WAV_FOR_LIVE_SOURCES, default=False),
             )
         )
-        output_codec = (
+        output_codec = get_radio_output_codec(self.mass, media.media_type) or (
             ContentType.WAV
             if prefer_wav_for_live_sources
             else ContentType.try_parse(conf_output_codec)

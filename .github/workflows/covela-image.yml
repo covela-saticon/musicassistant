@@ -1,0 +1,56 @@
+name: Build Covela Stable image
+
+on:
+  push:
+    branches:
+      - covela-ha
+    paths:
+      - "music_assistant_covela/Dockerfile"
+      - "music_assistant_covela/overlay/**"
+      - "music_assistant_covela/install_overlay.py"
+      - ".github/workflows/covela-image.yml"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: covela-stable-image
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Read version and check tag
+        id: image
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^version: "\(.*\)"$/\1/p' music_assistant_covela/config.yaml)"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-covela\.[0-9]+$ ]]
+          IMAGE="ghcr.io/covela-saticon/music-assistant-covela:$VERSION"
+          if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "Version already exists; bump the version before changing the release."
+            exit 1
+          fi
+          echo "tag=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./music_assistant_covela
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ${{ steps.image.outputs.tag }}
+          build-args: COVELA_VERSION=${{ steps.image.outputs.version }}
+      - name: Inspect published multi-architecture image
+        run: docker buildx imagetools inspect "${{ steps.image.outputs.tag }}"

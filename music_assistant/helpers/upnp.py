@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape as xmlescape
+from xml.sax.saxutils import quoteattr
 
 from music_assistant_models.enums import MediaType
 
@@ -166,6 +167,7 @@ def create_didl_metadata(
     *,
     combine_artist: bool = False,
     include_stream_metadata: bool = False,
+    live_track_id: str | None = None,
 ) -> str:
     """Create DIDL metadata string from url and PlayerMedia."""
     uri = url or media.uri
@@ -188,6 +190,28 @@ def create_didl_metadata(
     mime_type = get_mime_type(ext)
     image_url = media.image_url or MASS_LOGO_ONLINE
     title = display_title(media, combine_artist) or uri
+    if live_track_id is not None:
+        # A segmented live stream represents an individual track even though its
+        # exact length is not known when the renderer starts reading it.
+        # Keep realtime flags, but use the musicTrack class and a distinct item ID.
+        art = (
+            f"<upnp:albumArtURI>{escape_metadata(media.image_url)}</upnp:albumArtURI>"
+            if media.image_url
+            else ""
+        )
+        return (
+            '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">'
+            f'<item id={quoteattr(live_track_id)} restricted="true" parentID="0">'
+            f"<dc:title>{escape_metadata(title)}</dc:title>"
+            f"<dc:creator>{escape_metadata(media.artist or '')}</dc:creator>"
+            f"<upnp:artist>{escape_metadata(media.artist or '')}</upnp:artist>"
+            f"<upnp:album>{escape_metadata(media.album or '')}</upnp:album>"
+            f"{art}"
+            "<upnp:class>object.item.audioItem.musicTrack</upnp:class>"
+            f'<res protocolInfo="http-get:*:{mime_type}:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000">{escape_metadata(uri)}</res>'
+            "</item>"
+            "</DIDL-Lite>"
+        )
     if (
         media.media_type in (MediaType.FLOW_STREAM, MediaType.RADIO)
         or (include_stream_metadata and media.media_type == MediaType.AUDIO_SOURCE)

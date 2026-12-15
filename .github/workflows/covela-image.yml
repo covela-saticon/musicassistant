@@ -8,6 +8,8 @@ on:
       - "music_assistant_covela/Dockerfile"
       - "music_assistant_covela/overlay/**"
       - "music_assistant_covela/install_overlay.py"
+      - "music_assistant_covela/release-version"
+      - "music_assistant_covela/test/**"
       - ".github/workflows/covela-image.yml"
 
 permissions:
@@ -35,7 +37,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="$(sed -n 's/^version: "\(.*\)"$/\1/p' music_assistant_covela/config.yaml)"
+          VERSION="$(cat music_assistant_covela/release-version)"
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-covela\.[0-9]+$ ]]
           IMAGE="ghcr.io/covela-saticon/music-assistant-covela:$VERSION"
           if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then

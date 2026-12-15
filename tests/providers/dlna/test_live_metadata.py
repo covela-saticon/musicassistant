@@ -83,10 +83,9 @@ def _record_stream(
     return live
 
 
-def test_option_disabled_by_default() -> None:
-    """No renderer is opted into the experimental command by default."""
-    entry = next(x for x in PLAYER_CONFIG_ENTRIES if x.key == CONF_EXPERIMENTAL_LIVE_METADATA)
-    assert entry.default_value is False
+def test_retired_option_is_not_in_configuration() -> None:
+    """The disruptive same-URI experiment is no longer available in settings."""
+    assert all(x.key != CONF_EXPERIMENTAL_LIVE_METADATA for x in PLAYER_CONFIG_ENTRIES)
 
 
 @pytest.mark.parametrize(
@@ -191,10 +190,10 @@ async def test_failed_update_does_not_retry_or_restart(
     assert player._live_metadata_session is None
 
 
-async def test_recorded_only_after_normal_play(
+async def test_legacy_config_does_not_start_same_uri_experiment(
     renderer: tuple[DLNAPlayer, MagicMock, MagicMock],
 ) -> None:
-    """The experiment starts only when a normal continuous play succeeds."""
+    """A saved legacy true value cannot re-enable the retired experiment."""
     player, device, _owner = renderer
     live = _record_stream(player, device)
     player._live_metadata_session = None
@@ -211,9 +210,8 @@ async def test_recorded_only_after_normal_play(
         patch.object(player, "update_state"),
     ):
         await player.play_media(live.media)
-    assert player._live_metadata_session is not None
-    assert player._live_metadata_session.url == live.url
-    assert player._live_metadata_session.last_identity == ("Old Song", "Old Artist")
+    assert player._live_metadata_session is None
+    device.async_set_transport_uri.assert_awaited_once()
     await player.stop()
     assert player._live_metadata_session is None
 

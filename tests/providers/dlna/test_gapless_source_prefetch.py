@@ -122,7 +122,11 @@ async def test_group_member_reuses_pinned_multiplexer() -> None:
         media_type=MediaType.FLOW_STREAM,
         source_id="group",
         queue_session_id="session",
-        custom_data={"ugp_player_id": "group", "ugp_gapless_initial": True},
+        custom_data={
+            "ugp_player_id": "group",
+            "ugp_gapless_initial": True,
+            "ugp_queue_item_id": "item-1",
+        },
     )
     with patch.object(GaplessAudioSource, "__init__", return_value=None) as init:
         assert await GaplessAudioSource._create_group_member(player, media, media.uri)
@@ -155,9 +159,15 @@ def test_group_forced_length_uses_existing_group_profile() -> None:
     source.player = MagicMock()
     source.group = MagicMock()
     source.group_stream = MagicMock()
+    source.output = MagicMock()
     source.player.get_config_value.return_value = "forced_content_length"
-    response = source._create_response()
-    assert response.content_length == 4294967296
+    with patch(
+        "music_assistant.providers.dlna.gapless_source.calculate_content_length",
+        return_value=8_538_747_840,
+    ) as calculate:
+        response = source._create_response()
+    calculate.assert_called_once_with(source.output, 12 * 3600)
+    assert response.content_length == 8_538_747_840
     assert response.keep_alive is False
 
 
@@ -191,3 +201,44 @@ async def test_group_producer_has_one_subscription_and_preserves_pcm() -> None:
     assert await source.first.queue.get() is None
     source.mass.streams.get_stream.assert_not_called()
     source.group_stream.subscribe_raw.assert_called_once()
+
+
+def test_group_queue_title_version_is_not_a_new_track() -> None:
+    """A new queue session must not split its first item for a version suffix."""
+    source = object.__new__(GaplessAudioSource)
+    source.group = MagicMock()
+    source.group_stream = MagicMock(queue_id="group")
+    source.session = None
+    source.media = PlayerMedia(uri="group", title="Reverence", queue_item_id="item-1")
+    source._last_group_media = source.media
+    source._last_group_item_id = "item-1"
+    source._group_initial_item_seen = False
+    source.group.state.current_media = PlayerMedia(
+        uri="old", title="Previous", source_id="group", queue_item_id="old-item",
+    )
+    assert source._metadata() is source.media
+    source.group.state.current_media = PlayerMedia(
+        uri="new", title="Reverence (Radio Edit)", source_id="group",
+        queue_item_id="item-1",
+    )
+    assert source._metadata() is source.media
+    source.group.state.current_media = PlayerMedia(
+        uri="next", title="Next song", source_id="group", queue_item_id="item-2",
+        duration=180, elapsed_time=1,
+    )
+    updated = source._metadata()
+    assert updated.title == "Next song"
+    assert updated.queue_item_id == "item-2"
+    assert source._metadata() is updated
+
+
+async def test_group_gapless_requires_separate_opt_in() -> None:
+    """The existing single-player option must not affect regular group playback."""
+    from music_assistant.providers.dlna.constants import CONF_EXPERIMENTAL_GAPLESS_SOURCE
+
+    player = MagicMock()
+    player.get_config_value.side_effect = lambda key, default: key == CONF_EXPERIMENTAL_GAPLESS_SOURCE
+    media = PlayerMedia(uri="group", media_type=MediaType.FLOW_STREAM)
+    with patch.object(GaplessAudioSource, "_create_group_member") as create_group:
+        assert await GaplessAudioSource.create(player, media, media.uri) is None
+        create_group.assert_not_called()

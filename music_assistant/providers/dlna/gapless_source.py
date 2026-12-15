@@ -46,6 +46,7 @@ HANDOFF_TIMEOUT = 15
 class _Segment:
     url: str
     media: PlayerMedia
+    item_id: str
     queue: asyncio.Queue[bytes | None] = field(
         default_factory=lambda: asyncio.Queue(maxsize=QUEUE_CHUNKS)
     )
@@ -86,6 +87,7 @@ class GaplessAudioSource:
         )
         self.first = self._new_segment(resolve_playback_metadata(self.mass, media))
         self._staging_failed = False
+        self._observed_metadata: tuple[str, str | None, str | None, str | None] | None = None
 
     @classmethod
     async def create(
@@ -161,10 +163,27 @@ class GaplessAudioSource:
         self._segments.clear()
 
     def _new_segment(self, media: PlayerMedia) -> _Segment:
-        path = f"{self._prefix}{uuid4().hex}.flac"
-        segment = _Segment(f"{self.mass.streams.base_url}{path}", media)
+        item_id = uuid4().hex
+        path = f"{self._prefix}{item_id}.flac"
+        segment = _Segment(f"{self.mass.streams.base_url}{path}", media, item_id)
         self._segments[path] = segment
         return segment
+
+    def observe_renderer(
+        self, uri: str, title: str | None, artist: str | None, album: str | None
+    ) -> None:
+        """Log metadata actually reported by the renderer during the experiment."""
+        if not uri.startswith(f"{self.mass.streams.base_url}{self._prefix}"):
+            return
+        observed = (uri, title, artist, album)
+        if observed != self._observed_metadata:
+            self._observed_metadata = observed
+            self.player.logger.debug(
+                "DLNA gapless renderer metadata: title=%r, artist=%r, album=%r",
+                title,
+                artist,
+                album,
+            )
 
     def _active(self) -> bool:
         return (
@@ -201,7 +220,11 @@ class GaplessAudioSource:
             combine = self.player.get_config_value(CONF_COMBINE_ARTIST_TITLE, False)
             metadata = next_segment.media
             didl = create_didl_metadata(
-                metadata, next_segment.url, combine_artist=combine, include_stream_metadata=True
+                metadata,
+                next_segment.url,
+                combine_artist=combine,
+                include_stream_metadata=True,
+                live_track_id=next_segment.item_id,
             )
             title = display_title(metadata, combine) or next_segment.url
             try:

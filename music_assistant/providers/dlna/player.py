@@ -38,6 +38,7 @@ from .constants import (
     CONF_EXPERIMENTAL_LIVE_METADATA,
     PLAYER_CONFIG_ENTRIES,
 )
+from .gapless_source import GaplessAudioSource
 
 if TYPE_CHECKING:
     from async_upnp_client.client import UpnpDevice, UpnpService, UpnpStateVariable
@@ -122,6 +123,7 @@ class DLNAPlayer(Player):
 
         self.force_poll = False  # used, if connection is lost
         self._live_metadata_session: _LiveMetadataSession | None = None
+        self._gapless_source: GaplessAudioSource | None = None
 
         self._observed_playback_state: PlaybackState | None = None
         self._playing_since: float | None = None
@@ -284,6 +286,7 @@ class DLNAPlayer(Player):
     @catch_request_errors
     async def stop(self) -> None:
         """Send STOP command to given player."""
+        self._close_gapless_source()
         self._live_metadata_session = None
         assert self.device is not None  # for type checking
         if self.device.can_stop:
@@ -304,6 +307,7 @@ class DLNAPlayer(Player):
     @catch_request_errors
     async def play_media(self, media: PlayerMedia) -> None:
         """Handle PLAY MEDIA on given player."""
+        self._close_gapless_source()
         self._live_metadata_session = None
         assert self.device is not None  # for type checking
         # always clear queue (by sending stop) first
@@ -311,6 +315,11 @@ class DLNAPlayer(Player):
             await self.stop()
         url = await self.provider.mass.streams.resolve_stream_url(self.player_id, media)
         metadata = resolve_playback_metadata(self.mass, media)
+        if gapless := await GaplessAudioSource.create(self, media, url):
+            self._gapless_source = gapless
+            url = gapless.first.url
+            metadata = gapless.first.media
+            self.logger.info("DLNA gapless source experiment enabled for %s", self.display_name)
         combine_artist = self.get_config_value(CONF_COMBINE_ARTIST_TITLE, False)
         didl_metadata = create_didl_metadata(
             metadata, url, combine_artist=combine_artist, include_stream_metadata=True
@@ -328,8 +337,13 @@ class DLNAPlayer(Player):
             await self.device.async_wait_for_can_play(10)
             await self.device.async_play()
         except Exception:
+            self._close_gapless_source()
             self._attr_playback_state = prev_state
             raise
+        if gapless:
+            gapless.ready.set()
+            self.update_state()
+            return
         live_enabled = self.get_config_value(CONF_EXPERIMENTAL_LIVE_METADATA, False)
         live_candidate = self._is_live_metadata_candidate(media, url)
         if media.media_type == MediaType.AUDIO_SOURCE:
@@ -602,6 +616,12 @@ class DLNAPlayer(Player):
             # at start the update might come faster than the config is initialized
             await asyncio.sleep(2)
             self.update_state()
+
+    def _close_gapless_source(self) -> None:
+        """End the experimental source and remove its HTTP routes."""
+        if self._gapless_source is not None:
+            self._gapless_source.close()
+            self._gapless_source = None
 
     def _observe_live_metadata_transport(self, state: PlaybackState, uri: str) -> None:
         """Report an interruption after a test update and stop refreshing that stream."""
@@ -921,6 +941,7 @@ class DLNAPlayer(Player):
 
     async def _device_disconnect(self) -> None:
         """Destroy connections to the device."""
+        self._close_gapless_source()
         self._live_metadata_session = None
         async with self.lock:
             if not self.device:

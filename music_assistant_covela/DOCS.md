@@ -1,0 +1,33 @@
+# Music Assistant Covela Stable
+
+## Release
+
+Official Music Assistant 2.10.16 runtime, with the exact source changes from
+`covela-universal-stable-auto-output` at commit
+`ed1c47c54d543b25bff70d07a2194389e8b1c1a2`.
+
+Includes:
+- Dynamic common FLAC output (44.1/48 kHz, 24-bit) for Universal Groups.
+- Global source-based MP3/AAC/FLAC output preferences and optional radio-only MP3.
+- Spotify Connect handoff fixes.
+
+## Installing and migrating
+
+Make a Home Assistant backup of your current Music Assistant DEV SERVER first.
+Disable its watchdog and start-on-boot and stop it. Install Covela Stable but
+do not start it until its data copy is ready. Do not remove the DEV app.
+
+These apps have separate private /data directories. With both apps stopped,
+copy the contents of the old /data directory to the new /data directory
+using authorized Home Assistant host access. Preserve hidden files, including
+the database, settings, credentials and encryption key, and any local state.
+Do not overwrite the destination's Supervisor-managed options.json (contains
+app-specific options). Do not copy old DEV app options or share a live database.
+Do not upload any of these files to GitHub.
+
+Keep the original data untouched. After copying, start only Covela Stable and
+check groups, players, playlists, music providers, account logins and streaming.
+If any problem arises, stop Covela Stable and restart the original DEV app.
+
+This is a custom release. Future official Music Assistant versions do not
+replace it automatically. Releases are explicitly versioned in this repository.

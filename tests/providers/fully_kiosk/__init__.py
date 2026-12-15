@@ -1,1 +1,0 @@
-"""Fully Kiosk provider tests."""

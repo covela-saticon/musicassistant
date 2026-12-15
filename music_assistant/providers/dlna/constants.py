@@ -26,12 +26,6 @@ PLAYER_CONFIG_ENTRIES = [
         advanced=True,
     ),
     ConfigEntry(
-        key=CONF_EXPERIMENTAL_LIVE_METADATA,
-        type=ConfigEntryType.BOOLEAN,
-        default_value=False,
-        advanced=True,
-    ),
-    ConfigEntry(
         key=CONF_EXPERIMENTAL_GAPLESS_SOURCE,
         type=ConfigEntryType.BOOLEAN,
         default_value=False,

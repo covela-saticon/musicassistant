@@ -254,7 +254,11 @@ class DLNAPlayer(Player):
         # NOT_IMPLEMENTED or unparsable), so a reported 0 is a position like any other
         # and is adopted instead of being discarded as 'not reported'.
         if (media_position := self.device.media_position) is not None:
-            self._attr_elapsed_time = float(media_position)
+            self._attr_elapsed_time = (
+                self._gapless_source.group_elapsed_time(_device_uri, float(media_position))
+                if self._gapless_source is not None
+                else float(media_position)
+            )
             if (position_updated_at := self.device.media_position_updated_at) is not None:
                 anchor = position_updated_at.timestamp()
                 if self._playing_since is not None:

@@ -272,6 +272,7 @@ class GaplessAudioSource:
                 next_segment.url,
                 combine_artist=combine,
                 include_stream_metadata=True,
+                unicode_text=True,
                 live_track_id=next_segment.item_id,
             )
             title = display_title(metadata, combine) or next_segment.url

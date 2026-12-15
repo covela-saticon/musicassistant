@@ -16,10 +16,14 @@ from async_upnp_client.exceptions import UpnpError
 from music_assistant_models.enums import ContentType, MediaType
 from music_assistant_models.player import PlayerMedia
 
-from music_assistant.constants import DEFAULT_STREAM_HEADERS, DLNA_CONTENT_FEATURES_REALTIME
+from music_assistant.constants import (
+    CONF_HTTP_PROFILE,
+    DEFAULT_STREAM_HEADERS,
+    DLNA_CONTENT_FEATURES_REALTIME,
+)
 from music_assistant.controllers.players.constants import PlayerLockPurpose
 from music_assistant.controllers.streams.constants import PacingProfile, output_pacing_args
-from music_assistant.helpers.audio import pcm_container_bit_depth
+from music_assistant.helpers.audio import calculate_content_length, pcm_container_bit_depth
 from music_assistant.helpers.ffmpeg import get_ffmpeg_stream
 from music_assistant.helpers.playback_metadata import display_title, resolve_playback_metadata
 from music_assistant.helpers.upnp import create_didl_metadata
@@ -413,12 +417,8 @@ class GaplessAudioSource:
         finally:
             segment.encoded_ready.set()
 
-    async def _serve(self, request: web.Request) -> web.StreamResponse:
-        segment = self._segments.get(request.path)
-        if segment is None or not self._active():
-            raise web.HTTPNotFound()
-        if request.method not in ("GET", "HEAD"):
-            raise web.HTTPMethodNotAllowed(request.method, ["GET", "HEAD"])
+    def _create_response(self) -> web.StreamResponse:
+        """Use the same configured HTTP profile for HEAD and GET."""
         response = web.StreamResponse(
             headers={
                 **DEFAULT_STREAM_HEADERS,
@@ -426,6 +426,24 @@ class GaplessAudioSource:
                 "contentFeatures.dlna.org": DLNA_CONTENT_FEATURES_REALTIME,
             }
         )
+        profile = self.player.get_config_value(CONF_HTTP_PROFILE, "default")
+        if profile == "forced_content_length":
+            # Use the normal live-stream compatibility length. It is not the
+            # actual encoded size; each segment must close the HTTP connection
+            # at EOF so the tested renderer can advance to its staged URI.
+            response.content_length = calculate_content_length(self.output, 12 * 3600)
+            response.force_close()
+        elif profile == "chunked":
+            response.enable_chunked_encoding()
+        return response
+
+    async def _serve(self, request: web.Request) -> web.StreamResponse:
+        segment = self._segments.get(request.path)
+        if segment is None or not self._active():
+            raise web.HTTPNotFound()
+        if request.method not in ("GET", "HEAD"):
+            raise web.HTTPMethodNotAllowed(request.method, ["GET", "HEAD"])
+        response = self._create_response()
         if request.method == "HEAD":
             await response.prepare(request)
             return response
@@ -440,12 +458,13 @@ class GaplessAudioSource:
             self._handlers.add(task)
         completed = False
         try:
-            response.enable_chunked_encoding()
             await response.prepare(request)
             self.player.logger.debug(
-                "DLNA gapless source: GET %r (duration=%s)",
+                "DLNA gapless source: GET %r (duration=%s, content_length=%s, chunked=%s)",
                 segment.media.title,
                 segment.media.stream_duration,
+                response.content_length,
+                response.chunked,
             )
             if self._producer is None:
                 # The first GET is the point at which the source becomes live;

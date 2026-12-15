@@ -168,6 +168,7 @@ def create_didl_metadata(
     combine_artist: bool = False,
     include_stream_metadata: bool = False,
     live_track_id: str | None = None,
+    unicode_text: bool = False,
 ) -> str:
     """Create DIDL metadata string from url and PlayerMedia."""
     uri = url or media.uri
@@ -185,6 +186,11 @@ def create_didl_metadata(
             else:
                 result += f"&#{unicode_code};"
         return result
+
+    # Some DLNA renderers display numeric XML character references verbatim.
+    # Preserve Unicode in display fields while keeping XML escaping and the
+    # historical ASCII representation for other callers and resource URLs.
+    escape_text = xmlescape if unicode_text else escape_metadata
 
     ext = uri.split(".")[-1].split("?")[0]
     mime_type = get_mime_type(ext)
@@ -207,10 +213,10 @@ def create_didl_metadata(
         return (
             '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">'
             f'<item id={quoteattr(live_track_id)} restricted="true" parentID="0">'
-            f"<dc:title>{escape_metadata(title)}</dc:title>"
-            f"<dc:creator>{escape_metadata(media.artist or '')}</dc:creator>"
-            f"<upnp:artist>{escape_metadata(media.artist or '')}</upnp:artist>"
-            f"<upnp:album>{escape_metadata(media.album or '')}</upnp:album>"
+            f"<dc:title>{escape_text(title)}</dc:title>"
+            f"<dc:creator>{escape_text(media.artist or '')}</dc:creator>"
+            f"<upnp:artist>{escape_text(media.artist or '')}</upnp:artist>"
+            f"<upnp:album>{escape_text(media.album or '')}</upnp:album>"
             f"{art}"
             "<upnp:class>object.item.audioItem.musicTrack</upnp:class>"
             f'<res{duration_attr} protocolInfo="http-get:*:{mime_type}:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000">{escape_metadata(uri)}</res>'
@@ -224,8 +230,8 @@ def create_didl_metadata(
     ):
         # flow stream, radio or other duration-less stream
         # Use streaming-optimized DLNA flags to prevent buffering
-        artist = escape_metadata(media.artist) if include_stream_metadata and media.artist else ""
-        album = escape_metadata(media.album) if include_stream_metadata and media.album else ""
+        artist = escape_text(media.artist) if include_stream_metadata and media.artist else ""
+        album = escape_text(media.album) if include_stream_metadata and media.album else ""
         artist_fields = (
             f"<dc:creator>{artist}</dc:creator><upnp:artist>{artist}</upnp:artist>"
             if artist
@@ -235,7 +241,7 @@ def create_didl_metadata(
         return (
             '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/">'
             f'<item id="flowmode" parentID="0" restricted="1">'
-            f"<dc:title>{escape_metadata(title)}</dc:title>"
+            f"<dc:title>{escape_text(title)}</dc:title>"
             f"{artist_fields}{album_field}"
             f"<upnp:albumArtURI>{escape_metadata(image_url)}</upnp:albumArtURI>"
             f"<dc:queueItemId>{escape_metadata(uri)}</dc:queueItemId>"
@@ -263,10 +269,10 @@ def create_didl_metadata(
     return (
         '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/">'
         f'<item id="{media.queue_item_id or xmlescape(uri)}" restricted="true" parentID="{media.source_id or ""}">'
-        f"<dc:title>{escape_metadata(title)}</dc:title>"
-        f"<dc:creator>{escape_metadata(media.artist or '')}</dc:creator>"
-        f"<upnp:album>{escape_metadata(media.album or '')}</upnp:album>"
-        f"<upnp:artist>{escape_metadata(media.artist or '')}</upnp:artist>"
+        f"<dc:title>{escape_text(title)}</dc:title>"
+        f"<dc:creator>{escape_text(media.artist or '')}</dc:creator>"
+        f"<upnp:album>{escape_text(media.album or '')}</upnp:album>"
+        f"<upnp:artist>{escape_text(media.artist or '')}</upnp:artist>"
         f"<dc:queueItemId>{escape_metadata(media.queue_item_id)}</dc:queueItemId>"
         f"<dc:description>Music Assistant</dc:description>"
         f"<upnp:albumArtURI>{escape_metadata(image_url)}</upnp:albumArtURI>"

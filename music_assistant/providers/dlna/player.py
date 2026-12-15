@@ -210,6 +210,10 @@ class DLNAPlayer(Player):
             )
             media_title = media_artist = media_album = media_image_url = None
             media_duration = None
+        if self._gapless_source is not None:
+            self._gapless_source.observe_renderer(
+                _device_uri, media_title, media_artist, media_album
+            )
         self.set_current_media(
             uri=_device_uri,
             clear_all=True,
@@ -323,7 +327,11 @@ class DLNAPlayer(Player):
             self.logger.info("DLNA gapless source experiment enabled for %s", self.display_name)
         combine_artist = self.get_config_value(CONF_COMBINE_ARTIST_TITLE, False)
         didl_metadata = create_didl_metadata(
-            metadata, url, combine_artist=combine_artist, include_stream_metadata=True
+            metadata,
+            url,
+            combine_artist=combine_artist,
+            include_stream_metadata=True,
+            live_track_id=gapless.first.item_id if gapless else None,
         )
         title = display_title(metadata, combine_artist) or media.uri
         self.logger.debug(

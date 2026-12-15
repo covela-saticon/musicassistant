@@ -191,9 +191,14 @@ def create_didl_metadata(
     image_url = media.image_url or MASS_LOGO_ONLINE
     title = display_title(media, combine_artist) or uri
     if live_track_id is not None:
-        # A segmented live stream represents an individual track even though its
-        # exact length is not known when the renderer starts reading it.
-        # Keep realtime flags, but use the musicTrack class and a distinct item ID.
+        # Use the known remaining track duration for display without advertising a
+        # byte length: a live segment can still end early on a Spotify skip.
+        seconds = media.stream_duration
+        duration_attr = (
+            f' duration="{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"'
+            if seconds is not None and seconds > 0
+            else ""
+        )
         art = (
             f"<upnp:albumArtURI>{escape_metadata(media.image_url)}</upnp:albumArtURI>"
             if media.image_url
@@ -208,7 +213,7 @@ def create_didl_metadata(
             f"<upnp:album>{escape_metadata(media.album or '')}</upnp:album>"
             f"{art}"
             "<upnp:class>object.item.audioItem.musicTrack</upnp:class>"
-            f'<res protocolInfo="http-get:*:{mime_type}:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000">{escape_metadata(uri)}</res>'
+            f'<res{duration_attr} protocolInfo="http-get:*:{mime_type}:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000">{escape_metadata(uri)}</res>'
             "</item>"
             "</DIDL-Lite>"
         )

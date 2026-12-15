@@ -19,7 +19,9 @@ from music_assistant_models.constants import (
     PLAYER_CONTROL_NATIVE,
     PLAYER_CONTROL_NONE,
 )
-from music_assistant_models.enums import PlaybackState, PlayerFeature, PlayerType
+from music_assistant_models.enums import MediaType, PlaybackState, PlayerFeature, PlayerType
+from music_assistant_models.player import PlayerMedia
+from music_assistant_models.streamdetails import StreamMetadata
 
 from music_assistant.constants import CONF_GROUP_MEMBERS
 from music_assistant.controllers.players.constants import PlayerLockPurpose
@@ -217,10 +219,15 @@ class TestPowerlessLifecycle:
 
         with patch.object(ugp, "update_state"):
             await ugp.play_media(
-                MagicMock(
+                PlayerMedia(
                     uri="track://x",
                     source_id="src",
                     queue_session_id="session-1",
+                    media_type=MediaType.TRACK,
+                    title="Song",
+                    artist="Artist",
+                    album="Album",
+                    image_url="http://test/cover.jpg",
                 )
             )
 
@@ -228,10 +235,53 @@ class TestPowerlessLifecycle:
         assert mass.players._handle_play_media.await_count == 2
         for call in mass.players._handle_play_media.await_args_list:
             assert call.args[1].queue_session_id == "session-1"
+            assert call.args[1].media_type == MediaType.FLOW_STREAM
+            assert call.args[1].title == "Song"
+            assert call.args[1].artist == "Artist"
+            assert call.args[1].album == "Album"
+            assert call.args[1].image_url == "http://test/cover.jpg"
+            assert call.args[1].duration is None
         mass.players.get_player_lock.assert_any_call("m1", PlayerLockPurpose.PLAYBACK)
         mass.players.get_player_lock.assert_any_call("m2", PlayerLockPurpose.PLAYBACK)
         # power command was NOT used to capture the members
         mass.players.cmd_power.assert_not_awaited()
+
+    @pytest.mark.parametrize("kind", [MediaType.RADIO, MediaType.AUDIO_SOURCE])
+    async def test_live_metadata_forwarded_to_all_members(self, kind: MediaType) -> None:
+        """Both members get the same known live metadata, without its track duration."""
+        mass = _make_mock_mass()
+        ugp = _make_ugp(mass)
+        members = [_make_mock_player("m1"), _make_mock_player("m2")]
+        ugp._attr_static_group_members = [member.player_id for member in members]
+        mass.players.get_player.side_effect = lambda pid, *_a, **_kw: next(
+            (member for member in members if member.player_id == pid), None
+        )
+        mass.players.iter_group_members.side_effect = lambda *_a, **_kw: iter(members)
+        metadata = StreamMetadata(
+            title="Live Song", artist="Live Artist", album="Live Album", duration=123
+        )
+        session = mass.players.get_audio_source_session.return_value
+        session.playback_session_id = "session-1"
+        session.stream_metadata = metadata
+        mass.player_queues.get_item.return_value.streamdetails.stream_metadata = metadata
+        with patch.object(ugp, "update_state"):
+            await ugp.play_media(
+                PlayerMedia(
+                    uri="source://example",
+                    source_id="src",
+                    queue_item_id="item" if kind == MediaType.RADIO else None,
+                    queue_session_id="session-1",
+                    media_type=kind,
+                    title="Source Name",
+                )
+            )
+        assert mass.players._handle_play_media.await_count == 2
+        for call in mass.players._handle_play_media.await_args_list:
+            media = call.args[1]
+            assert media.title == "Live Song"
+            assert media.artist == "Live Artist"
+            assert media.album == "Live Album"
+            assert media.duration is None
 
     @pytest.mark.asyncio
     async def test_stop_releases_members_when_powerless(self) -> None:

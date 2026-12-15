@@ -39,6 +39,7 @@ from music_assistant.controllers.players.constants import PlayerLockPurpose
 from music_assistant.controllers.streams.audio_processing import get_media_session_id
 from music_assistant.controllers.streams.output_policy import get_output_policy, get_source_format
 from music_assistant.helpers.audio import get_mime_type
+from music_assistant.helpers.playback_metadata import resolve_playback_metadata
 from music_assistant.helpers.util import TaskManager
 from music_assistant.models.player import DeviceInfo, Player, PlayerMedia
 
@@ -408,7 +409,8 @@ class UniversalGroupPlayer(Player):
         self._attr_playback_state = PlaybackState.PLAYING
         self.update_state()
 
-        # forward to downstream play_media commands
+        # forward the same snapshot to every downstream member.
+        metadata = resolve_playback_metadata(self.mass, media)
         async with TaskManager(self.mass) as tg:
             for member in self.mass.players.iter_group_members(self, only_powered=True):
                 # Use internal handler to get protocol selection and avoid redirect
@@ -418,7 +420,10 @@ class UniversalGroupPlayer(Player):
                         PlayerMedia(
                             uri=f"{base_url}?player_id={member.player_id}",
                             media_type=MediaType.FLOW_STREAM,
-                            title=self.display_name,
+                            title=metadata.title or self.display_name,
+                            artist=metadata.artist,
+                            album=metadata.album,
+                            image_url=metadata.image_url,
                             source_id=self.player_id,
                             queue_session_id=self.stream.session_id,
                             custom_data={
@@ -465,13 +470,20 @@ class UniversalGroupPlayer(Player):
             if self.stream and not self.stream.done:
                 _, fmt_str = self._session_output_format()
                 base_url = f"{self.mass.streams.base_url}/ugp/{self.player_id}.{fmt_str}"
+                current_media = self.state.current_media or self._attr_current_media
+                metadata = (
+                    resolve_playback_metadata(self.mass, current_media) if current_media else None
+                )
                 # Use internal handler to get protocol selection and avoid redirect
                 await self._play_media_on_member(
                     player_id,
                     PlayerMedia(
                         uri=f"{base_url}?player_id={player_id}",
                         media_type=MediaType.FLOW_STREAM,
-                        title=self.display_name,
+                        title=(metadata.title if metadata else None) or self.display_name,
+                        artist=metadata.artist if metadata else None,
+                        album=metadata.album if metadata else None,
+                        image_url=metadata.image_url if metadata else None,
                         source_id=self.player_id,
                         queue_session_id=self.stream.session_id,
                         custom_data={

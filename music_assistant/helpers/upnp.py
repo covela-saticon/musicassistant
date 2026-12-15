@@ -9,6 +9,7 @@ from music_assistant_models.enums import MediaType
 
 from music_assistant.constants import MASS_LOGO_ONLINE
 from music_assistant.helpers.audio import get_mime_type
+from music_assistant.helpers.playback_metadata import display_title
 
 if TYPE_CHECKING:
     from music_assistant.models.player import PlayerMedia
@@ -159,7 +160,13 @@ def get_xml_soap_create_queue() -> tuple[str, str]:
 
 
 # DIDL-LITE
-def create_didl_metadata(media: PlayerMedia, url: str | None = None) -> str:
+def create_didl_metadata(
+    media: PlayerMedia,
+    url: str | None = None,
+    *,
+    combine_artist: bool = False,
+    include_stream_metadata: bool = False,
+) -> str:
     """Create DIDL metadata string from url and PlayerMedia."""
     uri = url or media.uri
 
@@ -180,14 +187,27 @@ def create_didl_metadata(media: PlayerMedia, url: str | None = None) -> str:
     ext = uri.split(".")[-1].split("?")[0]
     mime_type = get_mime_type(ext)
     image_url = media.image_url or MASS_LOGO_ONLINE
-    if media.media_type in (MediaType.FLOW_STREAM, MediaType.RADIO) or not media.duration:
+    title = display_title(media, combine_artist) or uri
+    if (
+        media.media_type in (MediaType.FLOW_STREAM, MediaType.RADIO)
+        or (include_stream_metadata and media.media_type == MediaType.AUDIO_SOURCE)
+        or not media.duration
+    ):
         # flow stream, radio or other duration-less stream
         # Use streaming-optimized DLNA flags to prevent buffering
-        title = media.title or uri
+        artist = escape_metadata(media.artist) if include_stream_metadata and media.artist else ""
+        album = escape_metadata(media.album) if include_stream_metadata and media.album else ""
+        artist_fields = (
+            f"<dc:creator>{artist}</dc:creator><upnp:artist>{artist}</upnp:artist>"
+            if artist
+            else ""
+        )
+        album_field = f"<upnp:album>{album}</upnp:album>" if album else ""
         return (
             '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/">'
             f'<item id="flowmode" parentID="0" restricted="1">'
             f"<dc:title>{escape_metadata(title)}</dc:title>"
+            f"{artist_fields}{album_field}"
             f"<upnp:albumArtURI>{escape_metadata(image_url)}</upnp:albumArtURI>"
             f"<dc:queueItemId>{escape_metadata(uri)}</dc:queueItemId>"
             f"<dc:description>Music Assistant</dc:description>"
@@ -214,7 +234,7 @@ def create_didl_metadata(media: PlayerMedia, url: str | None = None) -> str:
     return (
         '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/">'
         f'<item id="{media.queue_item_id or xmlescape(uri)}" restricted="true" parentID="{media.source_id or ""}">'
-        f"<dc:title>{escape_metadata(media.title or uri)}</dc:title>"
+        f"<dc:title>{escape_metadata(title)}</dc:title>"
         f"<dc:creator>{escape_metadata(media.artist or '')}</dc:creator>"
         f"<upnp:album>{escape_metadata(media.album or '')}</upnp:album>"
         f"<upnp:artist>{escape_metadata(media.artist or '')}</upnp:artist>"

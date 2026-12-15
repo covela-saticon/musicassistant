@@ -20,10 +20,11 @@ from music_assistant_models.errors import PlayerUnavailableError
 from music_assistant_models.player import PlayerSource
 
 from music_assistant.constants import VERBOSE_LOG_LEVEL
+from music_assistant.helpers.playback_metadata import display_title, resolve_playback_metadata
 from music_assistant.helpers.upnp import create_didl_metadata
 from music_assistant.models.player import DeviceInfo, Player
 
-from .constants import COMMAND_REFRESH_DELAYS, PLAYER_CONFIG_ENTRIES
+from .constants import COMMAND_REFRESH_DELAYS, CONF_COMBINE_ARTIST_TITLE, PLAYER_CONFIG_ENTRIES
 
 if TYPE_CHECKING:
     from async_upnp_client.client import UpnpDevice, UpnpService, UpnpStateVariable
@@ -263,8 +264,12 @@ class DLNAPlayer(Player):
         if self.device.can_stop:
             await self.stop()
         url = await self.provider.mass.streams.resolve_stream_url(self.player_id, media)
-        didl_metadata = create_didl_metadata(media, url)
-        title = media.title or media.uri
+        metadata = resolve_playback_metadata(self.mass, media)
+        combine_artist = self.get_config_value(CONF_COMBINE_ARTIST_TITLE, False)
+        didl_metadata = create_didl_metadata(
+            metadata, url, combine_artist=combine_artist, include_stream_metadata=True
+        )
+        title = display_title(metadata, combine_artist) or media.uri
         # optimistically set the state here to help in case of a player
         # that is slow or failing to report state changes.
         prev_state = self._attr_playback_state
@@ -286,8 +291,12 @@ class DLNAPlayer(Player):
         """Handle enqueuing of the next queue item on the player."""
         assert self.device is not None  # for type checking
         url = await self.provider.mass.streams.resolve_stream_url(self.player_id, media)
-        didl_metadata = create_didl_metadata(media, url)
-        title = media.title or media.uri
+        metadata = resolve_playback_metadata(self.mass, media)
+        combine_artist = self.get_config_value(CONF_COMBINE_ARTIST_TITLE, False)
+        didl_metadata = create_didl_metadata(
+            metadata, url, combine_artist=combine_artist, include_stream_metadata=True
+        )
+        title = display_title(metadata, combine_artist) or media.uri
         try:
             await self.device.async_set_next_transport_uri(url, title, didl_metadata)
         except UpnpError:

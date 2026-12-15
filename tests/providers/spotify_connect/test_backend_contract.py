@@ -1061,6 +1061,18 @@ async def test_stream_reopened_during_pause_stop_keeps_spotify_paused() -> None:
     assert daemon.pending_pause_stop_task is None
 
 
+def test_cached_source_metadata_only_when_active() -> None:
+    """Reading cached metadata does not make requests or claim the Spotify source."""
+    backend = FakeBackend()
+    provider, daemon, _mass = _make_provider(backend, session_active=True)
+    daemon.stream_metadata.title = "My Song"
+    assert provider.get_cached_audio_source_metadata(_PLAYER_ID) is daemon.stream_metadata
+    assert provider.get_cached_audio_source_metadata("missing") is None
+    daemon.spotify_session_active = False
+    assert provider.get_cached_audio_source_metadata(_PLAYER_ID) is None
+    assert not backend.calls
+
+
 async def test_get_stream_details_built_from_backend_stream_source() -> None:
     """StreamDetails mirror the backend's stream source, formats and live metadata."""
     backend = FakeBackend()

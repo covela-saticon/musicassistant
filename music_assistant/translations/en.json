@@ -1237,6 +1237,8 @@
   "provider.digitally_incorporated.config_entries.listen_key.description": "Your premium listen key. Get this from your account settings.",
   "provider.digitally_incorporated.config_entries.listen_key.label": "Listen Key",
   "provider.digitally_incorporated.manifest.description": "Stream curated internet radio from DI.FM, RadioTunes, RockRadio, JazzRadio, ClassicalRadio, and ZenRadio.",
+  "provider.dlna.config_entries.combine_artist_title.description": "Include the artist in the displayed title for devices with a single title field. Metadata is sent when playback starts; the audio stream is unchanged.",
+  "provider.dlna.config_entries.combine_artist_title.label": "Combine artist and title",
   "provider.dlna.config_entries.replace_pause_with_stop.description": "Forces Music Assistant to stop playback instead of pausing. Enable for some legacy streamers which are unable to pause/resume playback when streaming uPnP/DLNA.",
   "provider.dlna.config_entries.replace_pause_with_stop.label": "Replace Pause with Stop",
   "provider.dlna.manifest.description": "Stream music to supported UPnP/DLNA-compatible devices.",

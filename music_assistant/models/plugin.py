@@ -23,7 +23,7 @@ if TYPE_CHECKING:
         RecommendationFolder,
         Track,
     )
-    from music_assistant_models.streamdetails import StreamDetails
+    from music_assistant_models.streamdetails import StreamDetails, StreamMetadata
 
 
 # separator between the owning provider's instance_id and the provider-scoped engine id;
@@ -121,6 +121,14 @@ class PluginProvider(Provider):
         :param player_id: The player to return the input AudioSources for.
         """
         return []
+
+    def get_cached_audio_source_metadata(self, source_id: str) -> StreamMetadata | None:
+        """
+        Return already available metadata for a live source, without starting playback.
+
+        :param source_id: The provider-scoped AudioSource item id.
+        """
+        return None
 
     async def get_stream_details(self, item_id: str, media_type: MediaType) -> StreamDetails:
         """

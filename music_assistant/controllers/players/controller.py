@@ -5061,6 +5061,12 @@ class PlayerController(AnnouncementsMixin, AudioSourceMixin, ProtocolLinkingMixi
                 f"{player.state.name} does not support play/pause"
             )
             raise PlayerCommandFailed(msg)
+        output_player = player.resolve_output_player()
+        if output_player.pause_ends_playback:
+            # A configured pause-as-stop must end the queue, not merely stop its
+            # renderer: the queue otherwise keeps its source buffer and provider slot.
+            await self._stop_player_or_its_queue(player)
+            return
         # Delegate to active protocol player if one is active
         if target_player := self._get_control_target(
             player, PlayerFeature.PAUSE, require_active=True
@@ -5070,7 +5076,6 @@ class PlayerController(AnnouncementsMixin, AudioSourceMixin, ProtocolLinkingMixi
         # No active protocol target: if the player rendering the audio supports pause and the
         # active (external) source can be paused, forward the command to it instead of stopping
         # it (mirrors the external-source handling in cmd_seek/cmd_next_track).
-        output_player = player.resolve_output_player()
         if (
             active_source
             and active_source.can_play_pause

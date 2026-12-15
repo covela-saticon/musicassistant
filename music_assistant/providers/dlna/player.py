@@ -108,6 +108,11 @@ class DLNAPlayer(Player):
         self.last_seen = time.time()
         self.last_command = time.time()
 
+    @property
+    def pause_ends_playback(self) -> bool:
+        """Return whether the configured pause command must release the queue."""
+        return self.get_config_value("replace_pause_with_stop", False)
+
     def set_available(self, available: bool) -> None:
         """Set the availability of the player."""
         self._attr_available = available

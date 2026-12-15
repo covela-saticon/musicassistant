@@ -8,7 +8,7 @@ import time
 from collections.abc import Coroutine
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from async_upnp_client.profiles.dlna import TransportState
@@ -76,6 +76,14 @@ async def _updated_player(**device_state: Any) -> DLNAPlayer:
     player = _player(_mock_device(**device_state))
     await player.set_dynamic_attributes()
     return player
+
+
+@pytest.mark.parametrize("configured", [True, False])
+async def test_pause_ends_playback_follows_dlna_option(configured: bool) -> None:
+    """Expose the configured pause-as-stop behavior to the player controller."""
+    player = _player(_mock_device())
+    with patch.object(player, "get_config_value", return_value=configured):
+        assert player.pause_ends_playback is configured
 
 
 async def test_zero_position_replaces_the_previous_one() -> None:

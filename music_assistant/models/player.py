@@ -518,6 +518,11 @@ class Player(ABC):
         return self._attr_supported_features
 
     @property
+    def pause_ends_playback(self) -> bool:
+        """Return whether a pause must stop the playback session instead."""
+        return False
+
+    @property
     def playback_state(self) -> PlaybackState:
         """Return the current playback state of the player."""
         return self._attr_playback_state

@@ -3017,6 +3017,37 @@ class TestProtocolOutputPlayPause:
         # the queue stop issues the player stop itself
         controller._handle_cmd_stop.assert_not_awaited()
 
+    @pytest.mark.parametrize("pause_ends_playback", [True, False])
+    async def test_configured_pause_as_stop_ends_own_queue(
+        self,
+        mock_mass: MagicMock,
+        controller: PlayerController,
+        pause_ends_playback: bool,
+    ) -> None:
+        """A protocol with pause-as-stop uses queue stop; real pause stays unchanged."""
+        player = self._make_player_on_protocol(
+            mock_mass, controller, playback_state=PlaybackState.PLAYING
+        )
+        protocol = controller.get_player("proto_1")
+        assert isinstance(protocol, MockPlayer)
+        protocol._attr_supported_features.add(PlayerFeature.PAUSE)
+        protocol.pause = AsyncMock()  # type: ignore[method-assign]
+        player.pause = AsyncMock()  # type: ignore[method-assign]
+        mock_mass.player_queues._handle_stop = AsyncMock()
+        with patch.object(
+            type(protocol), "pause_ends_playback", new_callable=PropertyMock,
+            return_value=pause_ends_playback,
+        ):
+            await controller._handle_cmd_pause("player_1")
+
+        if pause_ends_playback:
+            mock_mass.player_queues._handle_stop.assert_awaited_once_with("player_1")
+            protocol.pause.assert_not_awaited()
+        else:
+            mock_mass.player_queues._handle_stop.assert_not_awaited()
+            protocol.pause.assert_awaited_once()
+        player.pause.assert_not_awaited()
+
     async def test_play_on_protocol_without_pause_does_not_unpause_natively(
         self, mock_mass: MagicMock, controller: PlayerController
     ) -> None:

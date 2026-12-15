@@ -1,7 +1,7 @@
 name: Music Assistant Covela Stable
-version: "2.10.16-covela.3"
+version: "2.10.16-covela.4"
 slug: music_assistant_covela
-description: Music Assistant 2.10.16 with the tested Covela source-aware output and Spotify Connect fixes.
+description: Music Assistant 2.10.16 with the tested Covela source-aware output, Spotify Connect and DLNA pause-as-stop fixes.
 url: https://github.com/covela-saticon/musicassistant/tree/covela-ha
 arch:
   - amd64

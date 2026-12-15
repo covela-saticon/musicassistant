@@ -6,7 +6,7 @@ Install the app repository URL in Home Assistant:
 
 Covela Stable uses the original Music Assistant 2.10.16 image and applies only
 the runtime changes from the tested server commit
-`ed1c47c54d543b25bff70d07a2194389e8b1c1a2`.
+`8f6ec6867ab180e39628626fd081d9a707558add`.
 It starts normally from its container image, without installing a server
 repository or dependencies on every restart.
 

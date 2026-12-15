@@ -3,13 +3,14 @@
 ## Release
 
 Official Music Assistant 2.10.16 runtime, with the exact source changes from
-`covela-universal-stable-auto-output` at commit
-`ed1c47c54d543b25bff70d07a2194389e8b1c1a2`.
+`covela-universal-stable-dlna-stop` at commit
+`8f6ec6867ab180e39628626fd081d9a707558add`.
 
 Includes:
 - Dynamic common FLAC output (44.1/48 kHz, 24-bit) for Universal Groups.
 - Global source-based MP3/AAC/FLAC output preferences and optional radio-only MP3.
 - Spotify Connect handoff fixes.
+- DLNA pause-as-stop releases the queue session and retains all items.
 
 ## Installing and migrating
 

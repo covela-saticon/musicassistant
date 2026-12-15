@@ -4,7 +4,7 @@
 
 Official Music Assistant 2.10.16 runtime, with the exact source changes from
 `covela-universal-stable-auto-output` at commit
-`1fd9283f2b0f84ad193073ae07593232f82612eb`.
+`98c3bda7c1e3d77de5c53c044b9281aa4a5ebf46`.
 
 Includes:
 - Dynamic common FLAC output (44.1/48 kHz, 24-bit) for Universal Groups.
@@ -12,6 +12,9 @@ Includes:
 - Spotify Connect handoff fixes.
 - DLNA pause-as-stop releases the queue session and retains all items.
 - DLNA title updates for Spotify Connect and Universal Groups, with Unicode display text and three opt-in settings. For compatible DLNA hardware use FLAC 24-bit and forced content length; disable group title updates if the renderer has problems.
+
+- Automatic native Frontier Silicon device power (including Block VR-120 and Block C) using the default FSAPI PIN 1234. No separate provider or manual addresses are needed.
+- Native Universal Group power reflects all member devices. Select Native under Power control if a previous Fake control was explicitly configured. Normal stop and individual control remain separate from physical group power.
 
 ## Installing and migrating
 

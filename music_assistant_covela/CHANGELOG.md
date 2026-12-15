@@ -1,3 +1,10 @@
+# 2.10.16-covela.6
+
+- Automatically discover native Frontier Silicon power control, including Block VR-120 and Block C renderers.
+- Expose true on/standby on individual Universal Players using FSAPI, without separate devices or manual IP configuration.
+- Universal Groups with native-capable members report on only if all members are on; power commands switch individual members without pinning a playback group.
+- Preserve independent player control, previous audio output, gapless title updates and Spotify Connect fixes.
+
 # 2.10.16-covela.5
 
 - Update DLNA titles during Spotify Connect and Universal Group playback on compatible renderers.

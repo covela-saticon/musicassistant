@@ -6,8 +6,8 @@ Install the app repository URL in Home Assistant:
 
 Covela Stable uses the original Music Assistant 2.10.16 image and applies only
 the runtime changes from the tested server commit
-`1fd9283f2b0f84ad193073ae07593232f82612eb`.
-Release 2.10.16-covela.5 includes the tested DLNA title updates for Spotify Connect and Universal Groups, with three clearly labelled opt-in settings.
+`98c3bda7c1e3d77de5c53c044b9281aa4a5ebf46`.
+Release 2.10.16-covela.6 includes native Frontier Silicon power for individual devices and Universal Groups, retaining the tested DLNA title updates for Spotify Connect and groups.
 It starts normally from its container image, without installing a server
 repository or dependencies on every restart.
 

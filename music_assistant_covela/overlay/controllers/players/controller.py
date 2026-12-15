@@ -1250,7 +1250,10 @@ class PlayerController(AnnouncementsMixin, AudioSourceMixin, ProtocolLinkingMixi
                 # player is a static member of a permanent group - stop the group
                 # and power it off if supported, rather than removing the member
                 await self._handle_cmd_stop(group_player.player_id)
-                if group_player.state.power_control != PLAYER_CONTROL_NONE:
+                if (
+                    group_player.state.power_control != PLAYER_CONTROL_NONE
+                    and group_player.physical_group_power is not True
+                ):
                     await self._handle_cmd_power(group_player.player_id, False)
             else:
                 await self.cmd_ungroup(player_id)
@@ -1478,7 +1481,10 @@ class PlayerController(AnnouncementsMixin, AudioSourceMixin, ProtocolLinkingMixi
         # error path when transfer_queue or HA's unjoin asks us to release a
         # group that has static members.
         if player.state.type == PlayerType.GROUP:
-            if player.state.power_control != PLAYER_CONTROL_NONE:
+            if (
+                player.state.power_control != PLAYER_CONTROL_NONE
+                and player.physical_group_power is not True
+            ):
                 await self._handle_cmd_power(player.player_id, False)
             else:
                 await self._handle_cmd_stop(player.player_id)
@@ -2513,7 +2519,10 @@ class PlayerController(AnnouncementsMixin, AudioSourceMixin, ProtocolLinkingMixi
 
         if player_disabled and player and player.state.available:
             # edge case: ensure that the player is powered off if the player gets disabled
-            if player.state.power_control != PLAYER_CONTROL_NONE:
+            if (
+                player.state.power_control != PLAYER_CONTROL_NONE
+                and player.physical_group_power is not True
+            ):
                 await self._handle_cmd_power(config.player_id, False)
             elif player.state.playback_state != PlaybackState.IDLE:
                 await self.cmd_stop(config.player_id)
@@ -2780,7 +2789,11 @@ class PlayerController(AnnouncementsMixin, AudioSourceMixin, ProtocolLinkingMixi
             attribute_value=None,
             timeout=5,
         ):
-            if group.state.power_control != PLAYER_CONTROL_NONE and group.state.powered:
+            if (
+                group.state.power_control != PLAYER_CONTROL_NONE
+                and group.state.powered
+                and group.physical_group_power is not True
+            ):
                 self.logger.debug(
                     "Powering off %s to honor explicit play_media target on %s",
                     group.state.name,
@@ -3099,6 +3112,7 @@ class PlayerController(AnnouncementsMixin, AudioSourceMixin, ProtocolLinkingMixi
         if (
             changed_values.get(ATTR_POWERED) != (True, False)
             or player.state.type not in PLAYBACK_TARGET_TYPES
+            or player.physical_group_power is True
         ):
             return
         if (
@@ -4168,7 +4182,7 @@ class PlayerController(AnnouncementsMixin, AudioSourceMixin, ProtocolLinkingMixi
         assert player is not None  # for type checking
         player_state = player.state
 
-        if player_state.powered == powered:
+        if player_state.powered == powered and not (player.physical_group_power is True and not powered):
             self.logger.debug(
                 "Ignoring power %s command for player %s: already in state %s",
                 "ON" if powered else "OFF",
@@ -4193,6 +4207,7 @@ class PlayerController(AnnouncementsMixin, AudioSourceMixin, ProtocolLinkingMixi
         if (
             not powered
             and not player_was_sync_child
+            and player.physical_group_power is not True
             and player_state.playback_state in (PlaybackState.PLAYING, PlaybackState.PAUSED)
         ):
             # wait for the stop command to process and prevent race conditions

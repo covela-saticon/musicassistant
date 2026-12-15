@@ -10,6 +10,7 @@ from music_assistant.constants import CONF_ENTRY_FLOW_MODE, create_sample_rates_
 COMMAND_REFRESH_DELAYS = (1, 5)
 
 CONF_COMBINE_ARTIST_TITLE = "combine_artist_title"
+CONF_EXPERIMENTAL_LIVE_METADATA = "experimental_live_metadata"
 
 PLAYER_CONFIG_ENTRIES = [
     # enable flow mode by default because
@@ -18,6 +19,12 @@ PLAYER_CONFIG_ENTRIES = [
     create_sample_rates_config_entry(max_sample_rate=192000, max_bit_depth=24),
     ConfigEntry(
         key=CONF_COMBINE_ARTIST_TITLE,
+        type=ConfigEntryType.BOOLEAN,
+        default_value=False,
+        advanced=True,
+    ),
+    ConfigEntry(
+        key=CONF_EXPERIMENTAL_LIVE_METADATA,
         type=ConfigEntryType.BOOLEAN,
         default_value=False,
         advanced=True,

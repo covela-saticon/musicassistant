@@ -5,6 +5,7 @@ import functools
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from contextlib import suppress
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Concatenate
 from urllib.parse import urljoin, urlparse
@@ -15,16 +16,28 @@ from aiohttp import ClientPayloadError
 from aiohttp.http_exceptions import ContentLengthError
 from async_upnp_client.exceptions import UpnpError, UpnpResponseError
 from async_upnp_client.profiles.dlna import DmrDevice, TransportState
-from music_assistant_models.enums import IdentifierType, PlaybackState, PlayerFeature, PlayerType
+from music_assistant_models.enums import (
+    IdentifierType,
+    MediaType,
+    PlaybackState,
+    PlayerFeature,
+    PlayerType,
+)
 from music_assistant_models.errors import PlayerUnavailableError
 from music_assistant_models.player import PlayerSource
 
 from music_assistant.constants import VERBOSE_LOG_LEVEL
+from music_assistant.controllers.players.constants import PlayerLockPurpose
 from music_assistant.helpers.playback_metadata import display_title, resolve_playback_metadata
 from music_assistant.helpers.upnp import create_didl_metadata
 from music_assistant.models.player import DeviceInfo, Player
 
-from .constants import COMMAND_REFRESH_DELAYS, CONF_COMBINE_ARTIST_TITLE, PLAYER_CONFIG_ENTRIES
+from .constants import (
+    COMMAND_REFRESH_DELAYS,
+    CONF_COMBINE_ARTIST_TITLE,
+    CONF_EXPERIMENTAL_LIVE_METADATA,
+    PLAYER_CONFIG_ENTRIES,
+)
 
 if TYPE_CHECKING:
     from async_upnp_client.client import UpnpDevice, UpnpService, UpnpStateVariable
@@ -65,6 +78,16 @@ def catch_request_errors[DLNAPlayerT: "DLNAPlayer", **P, R](
     return wrapper
 
 
+@dataclass(slots=True)
+class _LiveMetadataSession:
+    """Track a continuous URI that MA has successfully handed to a renderer."""
+
+    url: str
+    media: PlayerMedia
+    last_identity: tuple[str | None, str | None]
+    last_sent_at: float | None = None
+
+
 class DLNAPlayer(Player):
     """
     DLNA Player.
@@ -98,6 +121,7 @@ class DLNAPlayer(Player):
         self.lock = asyncio.Lock()  # Held when connecting or disconnecting the device
 
         self.force_poll = False  # used, if connection is lost
+        self._live_metadata_session: _LiveMetadataSession | None = None
 
         self._observed_playback_state: PlaybackState | None = None
         self._playing_since: float | None = None
@@ -168,6 +192,7 @@ class DLNAPlayer(Player):
         self._attr_playback_state = _playback_state
 
         _device_uri = self.device.current_track_uri or ""
+        self._observe_live_metadata_transport(_playback_state, _device_uri)
         try:
             media_title = self.device.media_title
             media_artist = self.device.media_artist
@@ -236,10 +261,23 @@ class DLNAPlayer(Player):
         """Return all (provider/player specific) Config Entries for the given player (if any)."""
         return [*PLAYER_CONFIG_ENTRIES]
 
+    def on_player_media_updated(self) -> None:
+        """Test updating metadata on a continuous stream without sending Stop or Play."""
+        if self._live_metadata_session is None or not self.get_config_value(
+            CONF_EXPERIMENTAL_LIVE_METADATA, False
+        ):
+            return
+        self.mass.create_task(
+            self._refresh_live_metadata,
+            self._live_metadata_session,
+            task_id=f"dlna_live_metadata_{self.player_id}",
+        )
+
     # COMMANDS
     @catch_request_errors
     async def stop(self) -> None:
         """Send STOP command to given player."""
+        self._live_metadata_session = None
         assert self.device is not None  # for type checking
         if self.device.can_stop:
             await self.device.async_stop()
@@ -259,6 +297,7 @@ class DLNAPlayer(Player):
     @catch_request_errors
     async def play_media(self, media: PlayerMedia) -> None:
         """Handle PLAY MEDIA on given player."""
+        self._live_metadata_session = None
         assert self.device is not None  # for type checking
         # always clear queue (by sending stop) first
         if self.device.can_stop:
@@ -284,6 +323,14 @@ class DLNAPlayer(Player):
         except Exception:
             self._attr_playback_state = prev_state
             raise
+        if self._is_live_metadata_candidate(media, url) and self.get_config_value(
+            CONF_EXPERIMENTAL_LIVE_METADATA, False
+        ):
+            self._live_metadata_session = _LiveMetadataSession(
+                url=url,
+                media=replace(metadata),
+                last_identity=(metadata.title, metadata.artist),
+            )
         self.update_state()
 
     @catch_request_errors
@@ -539,6 +586,126 @@ class DLNAPlayer(Player):
             await asyncio.sleep(2)
             self.update_state()
 
+    def _observe_live_metadata_transport(self, state: PlaybackState, uri: str) -> None:
+        """Report an interruption after a test update and stop refreshing that stream."""
+        live = self._live_metadata_session
+        if live is None or live.last_sent_at is None:
+            return
+        if state != PlaybackState.IDLE and (not uri or uri == live.url):
+            return
+        if time.monotonic() - live.last_sent_at < 10:
+            self.logger.warning(
+                "DLNA live metadata test: playback stopped or URI changed shortly after "
+                "the update on %s; disabling refresh for this stream",
+                self.display_name,
+            )
+        self._live_metadata_session = None
+
+    def _is_live_metadata_candidate(self, media: PlayerMedia, url: str) -> bool:
+        """Allow only MA-owned continuous streams with a known session."""
+        if not media.source_id or not media.queue_session_id:
+            return False
+        prefix = f"{self.mass.streams.base_url}/"
+        if not url.startswith(prefix):
+            return False
+        path = url.removeprefix(prefix)
+        return path.startswith(("flow/", "source/", "ugp/")) or (
+            media.media_type == MediaType.RADIO and path.startswith("single/")
+        )
+
+    def _current_live_metadata(self, live: _LiveMetadataSession) -> PlayerMedia | None:
+        """Get metadata from the owner of the same still-active playback session."""
+        if (
+            self._live_metadata_session is not live
+            or not self.get_config_value(CONF_EXPERIMENTAL_LIVE_METADATA, False)
+            or not self.available
+            or self.device is None
+            or self.device.transport_state != TransportState.PLAYING
+            or self.device.current_track_uri != live.url
+        ):
+            return None
+        parent: Player = self
+        if self.protocol_parent_id:
+            protocol_parent = self.mass.players.get_player(self.protocol_parent_id)
+            if protocol_parent is None or protocol_parent.active_output_protocol != self.player_id:
+                return None
+            parent = protocol_parent
+        source_id = live.media.source_id
+        if not source_id:
+            return None
+        if source_id not in {parent.player_id, parent.state.active_group}:
+            return None
+        owner = self.mass.players.get_player(source_id)
+        if owner is None or owner.state.playback_state != PlaybackState.PLAYING:
+            return None
+        session_id: str | None
+        if session := self.mass.players.get_audio_source_session(source_id):
+            session_id = session.playback_session_id
+        elif self.mass.player_queues.get(source_id) is not None:
+            session_id = self.mass.player_queues.queue_data(source_id).session_id
+        else:
+            return None
+        if session_id != live.media.queue_session_id:
+            return None
+        current = owner.state.current_media
+        if current is None or current.source_id != source_id or not current.title:
+            return None
+        return current
+
+    async def _refresh_live_metadata(self, live: _LiveMetadataSession) -> None:
+        """Send exactly one SetAVTransportURI with unchanged URI for new track metadata."""
+        # Use the same member playback lock that individual and group commands use.
+        # Never acquire a group lock from under it.
+        lock_id = self.protocol_parent_id or self.player_id
+        async with self.mass.players.get_player_lock(lock_id, PlayerLockPurpose.PLAYBACK):
+            current = self._current_live_metadata(live)
+            if current is None:
+                self.logger.debug(
+                    "DLNA live metadata test skipped on %s: no matching active stream/session",
+                    self.display_name,
+                )
+                return
+            identity = (current.title, current.artist)
+            if identity == live.last_identity:
+                return
+            # Copy display fields only. Keep the original duration, media type, flags,
+            # source/session and URL exactly as they were on the initial play command.
+            metadata = replace(
+                live.media,
+                title=current.title,
+                artist=current.artist,
+                album=current.album,
+                image_url=current.image_url,
+            )
+            combine = self.get_config_value(CONF_COMBINE_ARTIST_TITLE, False)
+            didl = create_didl_metadata(
+                metadata, live.url, combine_artist=combine, include_stream_metadata=True
+            )
+            title = display_title(metadata, combine) or live.url
+            assert self.device is not None
+            live.last_identity = identity
+            live.last_sent_at = time.monotonic()
+            self.logger.info(
+                "DLNA live metadata test on %s: sending %r using unchanged stream URI",
+                self.display_name,
+                title,
+            )
+            try:
+                await self.device.async_set_transport_uri(live.url, title, didl)
+            except (UpnpError, TimeoutError, OSError) as err:
+                self._live_metadata_session = None
+                self.logger.warning(
+                    "DLNA live metadata test failed on %s; no retry or playback restart: %r",
+                    self.display_name,
+                    err,
+                )
+                return
+            self.logger.info(
+                "DLNA live metadata test on %s: renderer accepted update (continuity unverified)",
+                self.display_name,
+            )
+            self._schedule_state_refresh()
+
     def _set_player_features(self) -> None:
         """Set Player Features based on config values and capabilities."""
         assert self.device is not None  # for type checking
@@ -711,6 +878,7 @@ class DLNAPlayer(Player):
 
     async def _device_disconnect(self) -> None:
         """Destroy connections to the device."""
+        self._live_metadata_session = None
         async with self.lock:
             if not self.device:
                 self.logger.debug("Disconnecting from device that's not connected")

@@ -4,6 +4,10 @@
       "label": "Combine artist and title",
       "description": "Include the artist in the displayed title for devices with a single title field. Metadata is sent when playback starts; the audio stream is unchanged."
     },
+    "experimental_live_metadata": {
+      "label": "Experimental live metadata",
+      "description": "Try updating track metadata during continuous playback using the same DLNA stream URL. Some devices may interrupt playback. Enable only for testing and restart playback after changing this setting."
+    },
     "replace_pause_with_stop": {
       "label": "Replace Pause with Stop",
       "description": "Forces Music Assistant to stop playback instead of pausing. Enable for some legacy streamers which are unable to pause/resume playback when streaming uPnP/DLNA."

@@ -29,7 +29,7 @@ from .constants import CONF_COMBINE_ARTIST_TITLE, CONF_EXPERIMENTAL_GAPLESS_SOUR
 
 if TYPE_CHECKING:
     from music_assistant_models.media_items import AudioFormat
-    from music_assistant_models.streamdetails import StreamDetails
+    from music_assistant_models.streamdetails import StreamDetails, StreamMetadata
 
     from music_assistant.controllers.players.audio_sources import AudioSourceSession
     from music_assistant.helpers.dsp import ComplexFilter
@@ -79,13 +79,22 @@ class GaplessAudioSource:
         self.closed = False
         self.ready = asyncio.Event()
         self._producer: asyncio.Task[None] | None = None
+        self._stage_task: asyncio.Task[bool] | None = None
         self._handlers: set[asyncio.Task] = set()
         self._segments: dict[str, _Segment] = {}
         self._prefix = f"/dlna_live/{uuid4().hex}/"
         self._remove_route = self.mass.streams.register_dynamic_route(
             f"{self._prefix}*", self._serve
         )
-        self.first = self._new_segment(resolve_playback_metadata(self.mass, media))
+        initial = resolve_playback_metadata(self.mass, media)
+        metadata = session.stream_metadata
+        if metadata is None:
+            provider = self.mass.get_provider(session.provider_instance_id)
+            if isinstance(provider, PluginProvider):
+                metadata = provider.get_cached_audio_source_metadata(session.source_id)
+        self.first = self._new_segment(
+            replace(initial, stream_duration=self._remaining_duration(metadata))
+        )
         self._staging_failed = False
         self._observed_metadata: tuple[str, str | None, str | None, str | None] | None = None
 
@@ -154,7 +163,7 @@ class GaplessAudioSource:
         self.closed = True
         self._remove_route()
         current = asyncio.current_task()
-        for task in [self._producer, *self._handlers]:
+        for task in [self._producer, self._stage_task, *self._handlers]:
             if task is not None and task is not current and not task.done():
                 task.cancel()
         for segment in [self.first, *self._segments.values()]:
@@ -201,7 +210,25 @@ class GaplessAudioSource:
             artist=metadata.artist,
             album=metadata.album,
             image_url=metadata.image_url,
+            stream_duration=self._remaining_duration(metadata),
         )
+
+    @staticmethod
+    def _remaining_duration(metadata: StreamMetadata | None) -> int | None:
+        """Return the known remaining track duration when the source reports it."""
+        if metadata is None or not metadata.duration:
+            return None
+        remaining = metadata.duration - max(0, metadata.elapsed_time or 0)
+        return remaining if remaining > 0 else None
+
+    @staticmethod
+    def _flac_tags(media: PlayerMedia) -> list[str]:
+        """Pass display metadata into the FLAC Vorbis comment block."""
+        args: list[str] = []
+        for key in ("title", "artist", "album"):
+            if value := getattr(media, key):
+                args.extend(("-metadata", f"{key}={value.replace(chr(0), '')}"))
+        return args
 
     @staticmethod
     def _identity(media: PlayerMedia) -> tuple[str | None, str | None, str | None]:
@@ -236,7 +263,11 @@ class GaplessAudioSource:
                     "DLNA gapless source: SetNext failed; keeping current stream", exc_info=True
                 )
                 return False
-            self.player.logger.info("DLNA gapless source: prepared next title %r", title)
+            self.player.logger.info(
+                "DLNA gapless source: prepared next title %r (duration=%s)",
+                title,
+                metadata.stream_duration,
+            )
             return True
 
     async def _put(self, segment: _Segment, chunk: bytes | None) -> None:
@@ -246,6 +277,7 @@ class GaplessAudioSource:
     async def _produce(self) -> None:
         segment = self.first
         last_check = 0.0
+        successor: _Segment | None = None
         frame_bytes = self.pcm.channels * (pcm_container_bit_depth(self.pcm.bit_depth) // 8)
         tail = b""
         try:
@@ -264,8 +296,27 @@ class GaplessAudioSource:
                     if not chunk:
                         continue
                     now = time.monotonic()
+                    # Keep feeding the current encoder during the SOAP round trip.
+                    # Switch only after SetNext succeeds, at a whole PCM frame.
+                    if successor is not None and self._stage_task and self._stage_task.done():
+                        try:
+                            staged = self._stage_task.result()
+                        except Exception:
+                            self._staging_failed = True
+                            self.player.logger.exception("DLNA next URI preparation failed")
+                            staged = False
+                        if staged:
+                            await self._put(segment, None)
+                            segment = successor
+                        else:
+                            self._segments.pop(
+                                successor.url.removeprefix(self.mass.streams.base_url), None
+                            )
+                        successor = None
+                        self._stage_task = None
                     if (
-                        self.ready.is_set()
+                        successor is None
+                        and self.ready.is_set()
                         and not self._staging_failed
                         and now - last_check >= 0.25
                     ):
@@ -273,17 +324,12 @@ class GaplessAudioSource:
                         metadata = self._metadata()
                         if self._identity(metadata) != self._identity(segment.media):
                             successor = self._new_segment(metadata)
-                            if await self._stage_next(segment, successor):
-                                # Acknowledge the next URI before ending the current
-                                # encoder. The boundary is approximate: metadata
-                                # events and PCM are not sample-synchronized.
-                                await self._put(segment, None)
-                                segment = successor
-                            else:
-                                self._segments.pop(
-                                    successor.url.removeprefix(self.mass.streams.base_url), None
-                                )
+                            self._stage_task = asyncio.create_task(
+                                self._stage_next(segment, successor)
+                            )
                     await self._put(segment, chunk)
+                if self._stage_task and not self._stage_task.done():
+                    self._stage_task.cancel()
                 if tail:
                     self.player.logger.debug(
                         "DLNA gapless source: discarded %s trailing incomplete PCM bytes",
@@ -335,7 +381,11 @@ class GaplessAudioSource:
         try:
             response.enable_chunked_encoding()
             await response.prepare(request)
-            self.player.logger.debug("DLNA gapless source: GET %r", segment.media.title)
+            self.player.logger.debug(
+                "DLNA gapless source: GET %r (duration=%s)",
+                segment.media.title,
+                segment.media.stream_duration,
+            )
             if self._producer is None:
                 # The first GET is the point at which the source becomes live;
                 # a HEAD probe must not claim or start upstream playback.
@@ -348,6 +398,7 @@ class GaplessAudioSource:
                 output_format=copy(self.output),
                 filter_params=self.filter_params,
                 extra_input_args=output_pacing_args(PacingProfile.LOW_LATENCY),
+                extra_output_args=self._flac_tags(segment.media),
             )
             async with aclosing(encoded):
                 async for chunk in encoded:

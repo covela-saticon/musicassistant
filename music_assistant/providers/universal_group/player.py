@@ -429,6 +429,7 @@ class UniversalGroupPlayer(Player):
                             custom_data={
                                 "ugp_player_id": self.player_id,
                                 "ugp_gapless_initial": True,
+                                "ugp_queue_item_id": media.queue_item_id,
                             },
                         ),
                     )

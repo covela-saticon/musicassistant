@@ -3,11 +3,32 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
-from music_assistant_models.enums import VolumeNormalizationMode
+from music_assistant_models.enums import ContentType, MediaType, VolumeNormalizationMode
 
 from music_assistant.helpers.util import get_total_system_memory, meets_memory_target
+
+if TYPE_CHECKING:
+    from music_assistant.mass import MusicAssistant
+
+CONF_RADIO_OUTPUT_CODEC: Final[str] = "radio_output_codec"
+RADIO_OUTPUT_PLAYER_DEFAULT: Final[str] = "player_default"
+
+
+def get_radio_output_codec(mass: MusicAssistant, media_type: MediaType) -> ContentType | None:
+    """Return the global radio codec override, if enabled for this media type."""
+    if media_type != MediaType.RADIO:
+        return None
+    if (
+        mass.config.get_raw_core_config_value(
+            "streams", CONF_RADIO_OUTPUT_CODEC, RADIO_OUTPUT_PLAYER_DEFAULT
+        )
+        == ContentType.MP3.value
+    ):
+        return ContentType.MP3
+    return None
+
 
 # What the volume normalization preference falls back to.
 DEFAULT_VOLUME_NORMALIZATION_MODE: Final = VolumeNormalizationMode.FALLBACK_DYNAMIC

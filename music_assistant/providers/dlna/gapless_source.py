@@ -1,4 +1,4 @@
-"""Experimental DLNA handoff for a single live Spotify Connect source."""
+"""Experimental DLNA handoff for live sources and universal group members."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from contextlib import aclosing
 from copy import copy
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from aiohttp import web
@@ -37,6 +38,9 @@ if TYPE_CHECKING:
 
     from music_assistant.controllers.players.audio_sources import AudioSourceSession
     from music_assistant.helpers.dsp import ComplexFilter
+
+    from music_assistant.providers.universal_group.player import UniversalGroupPlayer
+    from music_assistant.providers.universal_group.ugp_stream import UGPStream
 
     from .player import DLNAPlayer
 
@@ -75,11 +79,14 @@ class GaplessAudioSource:
         self,
         player: DLNAPlayer,
         media: PlayerMedia,
-        session: AudioSourceSession,
-        details: StreamDetails,
+        session: AudioSourceSession | None,
+        details: StreamDetails | None,
         pcm: AudioFormat,
         output: AudioFormat,
         filter_params: Sequence[str | ComplexFilter],
+        *,
+        group: UniversalGroupPlayer | None = None,
+        group_stream: UGPStream | None = None,
     ) -> None:
         """Register a session-scoped route for the renderer."""
         self.player = player
@@ -90,6 +97,9 @@ class GaplessAudioSource:
         self.pcm = pcm
         self.output = output
         self.filter_params = filter_params
+        self.group = group
+        self.group_stream = group_stream
+        self._group_positions: dict[str, int] = {}
         self.closed = False
         self.ready = asyncio.Event()
         self._producer: asyncio.Task[None] | None = None
@@ -101,14 +111,17 @@ class GaplessAudioSource:
             f"{self._prefix}*", self._serve
         )
         initial = resolve_playback_metadata(self.mass, media)
-        metadata = session.stream_metadata
-        if metadata is None:
+        metadata = session.stream_metadata if session else None
+        if metadata is None and session is not None:
             provider = self.mass.get_provider(session.provider_instance_id)
             if isinstance(provider, PluginProvider):
                 metadata = provider.get_cached_audio_source_metadata(session.source_id)
         self.first = self._new_segment(
             replace(initial, stream_duration=self._remaining_duration(metadata))
         )
+        if group is not None:
+            self._group_positions[self.first.url] = 0
+        self._last_group_media = self.first.media
         self._staging_failed = False
         self._observed_metadata: tuple[str, str | None, str | None, str | None] | None = None
 
@@ -116,7 +129,11 @@ class GaplessAudioSource:
     async def create(
         cls, player: DLNAPlayer, media: PlayerMedia, normal_url: str
     ) -> GaplessAudioSource | None:
-        """Set up the experiment only for a single Spotify Connect FLAC output."""
+        """Set up the experiment for a direct source or opted-in group member."""
+        if media.media_type == MediaType.FLOW_STREAM and player.get_config_value(
+            CONF_EXPERIMENTAL_GAPLESS_SOURCE, False
+        ):
+            return await cls._create_group_member(player, media, normal_url)
         if (
             media.media_type != MediaType.AUDIO_SOURCE
             or not player.get_config_value(CONF_EXPERIMENTAL_GAPLESS_SOURCE, False)
@@ -170,6 +187,80 @@ class GaplessAudioSource:
             player.logger.exception("DLNA gapless source setup failed; using normal playback")
             return None
 
+    @classmethod
+    async def _create_group_member(
+        cls, player: DLNAPlayer, media: PlayerMedia, normal_url: str
+    ) -> GaplessAudioSource | None:
+        """Use the existing group multiplexer, never open a second source claim."""
+        from music_assistant.providers.universal_group.player import UniversalGroupPlayer
+
+        # Only members started together qualify. Late joins keep normal group playback.
+        custom = media.custom_data or {}
+        group_id = custom.get("ugp_player_id")
+        if not group_id or not custom.get("ugp_gapless_initial") or group_id != media.source_id:
+            return None
+        group = player.mass.players.get_player(group_id)
+        member_id = player.protocol_parent_id or player.player_id
+        if not isinstance(group, UniversalGroupPlayer) or member_id not in group.group_members:
+            return None
+        stream = group.stream
+        if stream is None or stream.done or stream.session_id != media.queue_session_id:
+            return None
+        parts = urlsplit(normal_url)
+        query = parse_qs(parts.query)
+        if (
+            parts.path != f"/ugp/{group_id}.flac"
+            or query.get("player_id") != [member_id]
+        ):
+            return None
+        output, _ = group.get_session_output_format()
+        if output.content_type != ContentType.FLAC or output.bit_depth != 24:
+            return None
+        profile = player.get_config_value(
+            CONF_HTTP_PROFILE, group.get_config_value(CONF_HTTP_PROFILE, "chunked")
+        )
+        if profile != "forced_content_length":
+            return None
+        session = player.mass.players.get_audio_source_session(group_id)
+        if session is not None:
+            provider = player.mass.get_provider(session.provider_instance_id)
+            if (
+                not isinstance(provider, PluginProvider)
+                or provider.domain != "spotify_connect"
+                or session.playback_session_id != stream.session_id
+            ):
+                return None
+        elif not stream.queue_id or not player.mass.player_queues.get(stream.queue_id):
+            return None
+        try:
+            plan = player.mass.streams.audio.get_player_output_plan(
+                member_id,
+                stream.input_format,
+                output,
+                queue_id=stream.queue_id,
+                session_id=stream.session_id,
+            )
+            if group.stream is not stream:
+                return None
+            return cls(
+                player,
+                media,
+                session,
+                None,
+                stream.base_pcm_format,
+                output,
+                plan.filter_params,
+                group=group,
+                group_stream=stream,
+            )
+        except Exception:
+            player.logger.exception("DLNA group handoff setup failed; using normal playback")
+            return None
+
+    def group_elapsed_time(self, uri: str, position: float) -> float:
+        """Preserve the cumulative group clock across renderer segment changes."""
+        return position + self._group_positions.get(uri, 0) / self.output.sample_rate
+
     def close(self) -> None:
         """Cancel the producer and consumers, forget routes and discard buffered PCM."""
         if self.closed:
@@ -216,13 +307,45 @@ class GaplessAudioSource:
             )
 
     def _active(self) -> bool:
+        if self.closed:
+            return False
+        if self.group is not None:
+            return (
+                self.group.stream is self.group_stream
+                and (self.session is None or self.mass.players.get_audio_source_session(
+                    self.group.player_id
+                ) is self.session)
+                and (self.player.protocol_parent_id or self.player.player_id)
+                in self.group.group_members
+            )
         return (
-            not self.closed
+            self.session is not None
             and self.mass.players.get_audio_source_session(self.session.player_id) is self.session
         )
 
     def _metadata(self) -> PlayerMedia:
-        metadata = self.session.stream_metadata
+        if self.group is not None and self.session is None:
+            current = self.group.state.current_media
+            if (
+                current is not None
+                and current.title
+                and self.group_stream is not None
+                and current.source_id == self.group_stream.queue_id
+            ):
+                remaining = (
+                    max(0, int(current.duration - (current.elapsed_time or 0)))
+                    if current.duration else None
+                )
+                self._last_group_media = replace(
+                    self.media,
+                    title=current.title,
+                    artist=current.artist,
+                    album=current.album,
+                    image_url=current.image_url,
+                    stream_duration=remaining or None,
+                )
+            return self._last_group_media
+        metadata = self.session.stream_metadata if self.session else None
         if metadata is None or not metadata.title:
             return self.first.media
         return replace(
@@ -302,11 +425,16 @@ class GaplessAudioSource:
         successor: _Segment | None = None
         frame_bytes = self.pcm.channels * (pcm_container_bit_depth(self.pcm.bit_depth) // 8)
         tail = b""
+        frames = 0
         try:
             # One PCM generator/Spotify claim survives every downstream FLAC EOF.
-            source = self.mass.streams.get_stream(
-                self.media, self.pcm, self.session.player_id
-            )
+            if self.group_stream is not None:
+                source = self.group_stream.subscribe_raw()
+            else:
+                assert self.session is not None
+                source = self.mass.streams.get_stream(
+                    self.media, self.pcm, self.session.player_id
+                )
             async with aclosing(source):
                 async for chunk in source:
                     if not self._active():
@@ -333,6 +461,8 @@ class GaplessAudioSource:
                             # Match the successful paced test: the next encoder is
                             # already running when the renderer requests its URI.
                             segment.successor = successor
+                            if self.group is not None:
+                                self._group_positions[successor.url] = frames
                             self._start_encoder(successor)
                             await self._put(segment, None)
                             segment = successor
@@ -356,6 +486,7 @@ class GaplessAudioSource:
                                 self._stage_next(segment, successor)
                             )
                     await self._put(segment, chunk)
+                    frames += len(chunk) // frame_bytes
                 if self._stage_task and not self._stage_task.done():
                     self._stage_task.cancel()
                 if tail:
@@ -393,7 +524,10 @@ class GaplessAudioSource:
                 input_format=copy(self.pcm),
                 output_format=copy(self.output),
                 filter_params=self.filter_params,
-                extra_input_args=output_pacing_args(PacingProfile.LOW_LATENCY),
+                extra_input_args=(
+                    None if self.group_stream is not None
+                    else output_pacing_args(PacingProfile.LOW_LATENCY)
+                ),
                 extra_output_args=self._flac_tags(segment.media),
             )
             async with aclosing(encoded):
@@ -427,12 +561,18 @@ class GaplessAudioSource:
                 "contentFeatures.dlna.org": DLNA_CONTENT_FEATURES_REALTIME,
             }
         )
-        profile = self.player.get_config_value(CONF_HTTP_PROFILE, "default")
+        fallback = (
+            self.group.get_config_value(CONF_HTTP_PROFILE, "chunked") if self.group else "default"
+        )
+        profile = self.player.get_config_value(CONF_HTTP_PROFILE, fallback)
         if profile == "forced_content_length":
             # Use the normal live-stream compatibility length. It is not the
             # actual encoded size; each segment must close the HTTP connection
             # at EOF so the tested renderer can advance to its staged URI.
-            response.content_length = calculate_content_length(self.output, 12 * 3600)
+            response.content_length = (
+                4294967296 if self.group_stream is not None
+                else calculate_content_length(self.output, 12 * 3600)
+            )
             response.force_close()
         elif profile == "chunked":
             response.enable_chunked_encoding()
@@ -470,7 +610,10 @@ class GaplessAudioSource:
             if self._producer is None:
                 # The first GET is the point at which the source becomes live;
                 # a HEAD probe must not claim or start upstream playback.
-                if self.session.streamdetails is None:
+                if (
+                    self.group_stream is None and self.session is not None
+                    and self.details is not None and self.session.streamdetails is None
+                ):
                     self.session.attach_streamdetails(self.details)
                 self._producer = asyncio.create_task(self._produce())
             started = time.monotonic()

@@ -273,6 +273,13 @@ class DLNAPlayer(Player):
             task_id=f"dlna_live_metadata_{self.player_id}",
         )
 
+    def on_protocol_parent_updated(
+        self, protocol_parent: Player, changed_values: dict[str, tuple[Any, Any]]
+    ) -> None:
+        """Refresh external source metadata when its owning player reports a change."""
+        super().on_protocol_parent_updated(protocol_parent, changed_values)
+        self._check_audio_source_metadata()
+
     # COMMANDS
     @catch_request_errors
     async def stop(self) -> None:
@@ -323,15 +330,24 @@ class DLNAPlayer(Player):
         except Exception:
             self._attr_playback_state = prev_state
             raise
-        if self._is_live_metadata_candidate(media, url) and self.get_config_value(
-            CONF_EXPERIMENTAL_LIVE_METADATA, False
-        ):
+        live_enabled = self.get_config_value(CONF_EXPERIMENTAL_LIVE_METADATA, False)
+        live_candidate = self._is_live_metadata_candidate(media, url)
+        if media.media_type == MediaType.AUDIO_SOURCE:
+            self.logger.debug(
+                "DLNA audio source metadata on %s: live enabled=%s, candidate=%s, title=%r",
+                self.display_name,
+                live_enabled,
+                live_candidate,
+                title,
+            )
+        if live_candidate and live_enabled:
             self._live_metadata_session = _LiveMetadataSession(
                 url=url,
                 media=replace(metadata),
                 last_identity=(metadata.title, metadata.artist),
             )
         self.update_state()
+        self._check_audio_source_metadata()
 
     @catch_request_errors
     async def enqueue_next_media(self, media: PlayerMedia) -> None:
@@ -463,6 +479,7 @@ class DLNAPlayer(Player):
             raise PlayerUnavailableError from err
         finally:
             self.force_poll = False
+        self._check_audio_source_metadata()
 
     async def on_unload(self) -> None:
         """Handle logic when the player is unloaded from the Player controller."""
@@ -613,6 +630,15 @@ class DLNAPlayer(Player):
             media.media_type == MediaType.RADIO and path.startswith("single/")
         )
 
+    def _check_audio_source_metadata(self) -> None:
+        """Check plugin metadata even if the mirrored player media event was missed."""
+        live = self._live_metadata_session
+        if live is None or live.media.media_type != MediaType.AUDIO_SOURCE:
+            return
+        current = self._current_live_metadata(live)
+        if current is not None and (current.title, current.artist) != live.last_identity:
+            self.on_player_media_updated()
+
     def _current_live_metadata(self, live: _LiveMetadataSession) -> PlayerMedia | None:
         """Get metadata from the owner of the same still-active playback session."""
         if (
@@ -640,8 +666,25 @@ class DLNAPlayer(Player):
             return None
         session_id: str | None
         if session := self.mass.players.get_audio_source_session(source_id):
-            session_id = session.playback_session_id
-        elif self.mass.player_queues.get(source_id) is not None:
+            if session.playback_session_id != live.media.queue_session_id:
+                return None
+            if live.media.media_type != MediaType.AUDIO_SOURCE:
+                return None
+            # Plugin metadata belongs to the audio source session, not the queue.
+            # Read it directly rather than waiting for the mirrored PlayerState.
+            metadata = session.stream_metadata
+            if metadata is None or not metadata.title:
+                return None
+            return replace(
+                live.media,
+                title=metadata.title,
+                artist=metadata.artist,
+                album=metadata.album,
+                image_url=metadata.image_url,
+            )
+        if live.media.media_type == MediaType.AUDIO_SOURCE:
+            return None
+        if self.mass.player_queues.get(source_id) is not None:
             session_id = self.mass.player_queues.queue_data(source_id).session_id
         else:
             return None

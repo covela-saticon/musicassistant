@@ -11,7 +11,11 @@ from uuid import uuid4
 
 from aiohttp import HttpVersion11, web
 from music_assistant_models.config_entries import ConfigEntry, ConfigValueOption
-from music_assistant_models.constants import PLAYER_CONTROL_FAKE, PLAYER_CONTROL_NONE
+from music_assistant_models.constants import (
+    PLAYER_CONTROL_FAKE,
+    PLAYER_CONTROL_NATIVE,
+    PLAYER_CONTROL_NONE,
+)
 from music_assistant_models.enums import (
     ConfigEntryType,
     ContentType,
@@ -20,7 +24,7 @@ from music_assistant_models.enums import (
     PlayerFeature,
     PlayerType,
 )
-from music_assistant_models.errors import UnsupportedFeaturedException
+from music_assistant_models.errors import PlayerCommandFailed, UnsupportedFeaturedException
 from music_assistant_models.media_items import AudioFormat
 from propcache import under_cached_property as cached_property
 
@@ -60,7 +64,7 @@ if TYPE_CHECKING:
     from .provider import UniversalGroupProvider
 
 # The features the group carries on its own. Everything else is resolved per read in
-# the supported_features property: POWER when the user assigns 'Fake power control',
+# the supported_features property: native member POWER or explicit Fake power control,
 # SET_MEMBERS for dynamic groups, and EXTRA_FEATURES_FROM_MEMBERS from the members.
 # PlayerFeature.POWER is intentionally not a base feature: the lifecycle (form on
 # play, dissolve on stop, debounced idle deform) governs whether the group captures
@@ -129,7 +133,7 @@ class UniversalGroupPlayer(Player):
         raw_power_conf = self.mass.config.get_raw_player_config_value(
             self.player_id, CONF_POWER_CONTROL
         )
-        if raw_power_conf == PLAYER_CONTROL_FAKE:
+        if raw_power_conf == PLAYER_CONTROL_FAKE or self._supports_native_group_power():
             features.add(PlayerFeature.POWER)
         if self.is_dynamic:
             features.add(PlayerFeature.SET_MEMBERS)
@@ -142,6 +146,52 @@ class UniversalGroupPlayer(Player):
                     if feature in member_player.state.supported_features:
                         features.add(feature)
         return features
+
+    @property
+    def physical_group_power(self) -> bool:
+        """Native group power controls devices independently of playback capture."""
+        return self._supports_native_group_power() and self.power_control == PLAYER_CONTROL_NATIVE
+
+    @property
+    def powered(self) -> bool | None:
+        """Report on only when every configured or current member is confirmed on."""
+        if not self.physical_group_power:
+            return self._attr_powered
+        return all(
+            (member := self.mass.players.get_player(member_id)) is not None
+            and member.state.available
+            and member.state.enabled
+            and member.state.powered is True
+            for member_id in self._power_member_ids()
+        )
+
+    def _power_member_ids(self) -> list[str]:
+        """Include static members even if unavailable and current dynamic members."""
+        return [
+            member_id
+            for member_id in dict.fromkeys(
+                self._attr_static_group_members + self._attr_group_members
+            )
+            if member_id != self.player_id
+        ]
+
+    def _supports_native_group_power(self) -> bool:
+        """Require native power on every known member, never fake or nested groups."""
+        found = False
+        for member_id in self._power_member_ids():
+            member = self.mass.players.get_player(member_id)
+            if member is None:
+                # A missing device can never count as powered; retain the control
+                # if other known members establish native capability.
+                continue
+            if (
+                member.type == PlayerType.GROUP
+                or member.state.power_control != PLAYER_CONTROL_NATIVE
+                or PlayerFeature.POWER not in member.state.supported_features
+            ):
+                return False
+            found = True
+        return found
 
     @property
     def requires_flow_mode(self) -> bool:
@@ -200,6 +250,8 @@ class UniversalGroupPlayer(Player):
         """Handle logic when the PlayerConfig is first loaded or updated."""
         static_members = cast("list[str]", self.config.get_value(CONF_GROUP_MEMBERS, []))
         self._attr_static_group_members = static_members.copy()
+        if self.physical_group_power:
+            self._attr_powered = None
         if not self.is_active_session:
             # only realign members to the configured static set when the group
             # is dormant — otherwise we would lose any dynamic adds mid-session.
@@ -288,6 +340,9 @@ class UniversalGroupPlayer(Player):
 
         :param powered: True to power on (capture members), False to power off (release).
         """
+        if self.physical_group_power:
+            await self._set_native_group_power(powered)
+            return
         # any pending idle-grace release is moot — we're on an explicit transition
         self._cancel_idle_grace_timer()
 
@@ -315,6 +370,50 @@ class UniversalGroupPlayer(Player):
             # reset the original group members when powered off
             self._attr_group_members = self._attr_static_group_members.copy()
         self.update_state()
+
+    async def _set_native_group_power(self, powered: bool) -> None:
+        """Switch each member through its existing power command, without forming a session."""
+        member_ids = self._power_member_ids()
+        self._attr_powered = None
+        if not powered:
+            self._cancel_idle_grace_timer()
+            if self.state.playback_state in (PlaybackState.PLAYING, PlaybackState.PAUSED):
+                await self.mass.players._stop_player_or_its_queue(self)
+            if self.is_active_session:
+                await self.stop()
+        failed: list[str] = []
+        for member_id in member_ids:
+            member = self.mass.players.get_player(member_id)
+            if (
+                member is None
+                or not member.state.enabled
+                or not member.state.available
+                or member.state.power_control != PLAYER_CONTROL_NATIVE
+            ):
+                failed.append(member_id)
+                continue
+            if member.state.powered is powered:
+                continue
+            # The group playback lock is already held by cmd_power. Release
+            # capture before switching off and take the individual member lock.
+            lock = (
+                self.mass.players.get_player_lock(member_id, PlayerLockPurpose.PLAYBACK)
+                if powered
+                else self.mass.players.get_group_and_player_lock(member_id)
+            )
+            try:
+                async with lock:
+                    await self.mass.players._handle_cmd_power(
+                        member_id, powered, skip_auto_play=True
+                    )
+            except Exception:
+                self.logger.warning("Could not switch group member %s", member_id)
+                failed.append(member_id)
+        self.refresh_state()
+        if failed:
+            raise PlayerCommandFailed(
+                "Could not switch all group members: " + ", ".join(failed)
+            )
 
     async def play_media(self, media: PlayerMedia) -> None:
         """Handle PLAY MEDIA on given player."""
@@ -612,7 +711,10 @@ class UniversalGroupPlayer(Player):
                     # the controller so a FAKE-power group also gets its extra_data
                     # updated; calling other_group.power() directly would only set
                     # _attr_powered and leave the cached fake state out of sync.
-                    elif other_group.state.power_control != PLAYER_CONTROL_NONE:
+                    elif (
+                        other_group.state.power_control != PLAYER_CONTROL_NONE
+                        and other_group.physical_group_power is not True
+                    ):
                         async with self.mass.players.wait_for_player_update(
                             member.player_id, timeout=5
                         ):

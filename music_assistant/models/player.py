@@ -690,6 +690,11 @@ class Player(ABC):
         return self._attr_powered
 
     @property
+    def physical_group_power(self) -> bool:
+        """Whether group power describes member hardware, not session ownership."""
+        return False
+
+    @property
     def volume_level(self) -> int | None:
         """
         Return the current volume level (0..100) of the player.
@@ -2936,7 +2941,7 @@ class Player(ABC):
             # `_attr_powered` directly. `state.powered` routes through
             # `__final_power_state` which may return None for power_control
             # == NONE even though the group is actively capturing members.
-            powered = group_player.powered
+            powered = None if group_player.physical_group_power is True else group_player.powered
             if powered is False:
                 # explicit power-off (fake or native) - never captures members
                 continue

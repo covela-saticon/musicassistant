@@ -504,7 +504,7 @@ class TestFakePowerLifecycle:
 
 
 class TestSupportedFeaturesPower:
-    """POWER feature is only advertised when the user opts in via Fake control."""
+    """Native member capability and explicit fake control expose POWER."""
 
     @pytest.mark.asyncio
     async def test_power_not_in_features_by_default(self) -> None:
@@ -661,3 +661,74 @@ class TestSupportedFeaturesFromMembers:
         ugp.update_state()
 
         assert ugp.mute_control == PLAYER_CONTROL_NONE
+
+
+class TestNativeGroupPower:
+    """Physical power is aggregated independently of playback grouping."""
+
+    @staticmethod
+    def _setup() -> tuple[UniversalGroupPlayer, MagicMock, MagicMock, MagicMock]:
+        mass = _make_mock_mass()
+        ugp = _make_ugp(mass)
+        m1 = _make_mock_player("m1", powered=True)
+        m2 = _make_mock_player("m2", powered=False)
+        for member in (m1, m2):
+            member.state.supported_features.add(PlayerFeature.POWER)
+        ugp._attr_static_group_members = ["m1", "m2"]
+        ugp._attr_group_members = ["m1", "m2"]
+        mass.players.get_player.side_effect = lambda pid, *_args: {"m1": m1, "m2": m2}.get(pid)
+        mass.players.get_group_and_player_lock = mass.players.get_player_lock
+        ugp._cache.clear()
+
+        async def switch(pid: str, powered: bool, **_kwargs: Any) -> None:
+            member = mass.players.get_player(pid)
+            member.state.powered = powered
+
+        mass.players._handle_cmd_power = AsyncMock(side_effect=switch)
+        return ugp, mass, m1, m2
+
+    def test_group_only_on_when_all_members_on(self) -> None:
+        ugp, _, m1, m2 = self._setup()
+        assert ugp.physical_group_power
+        assert PlayerFeature.POWER in ugp.supported_features
+        assert ugp.powered is False
+        m2.state.powered = True
+        assert ugp.powered is True
+        assert not ugp.is_active_session
+        m1.state.powered = False
+        assert ugp.powered is False
+        m1.state.powered = True
+        m1.state.available = False
+        assert ugp.powered is False
+
+    async def test_native_group_on_off_preserves_independent_playback(self) -> None:
+        ugp, mass, _, _ = self._setup()
+        with patch.object(ugp, "refresh_state"):
+            await ugp.power(True)
+            mass.players._handle_cmd_power.assert_awaited_once_with(
+                "m2", True, skip_auto_play=True
+            )
+            assert ugp.powered is True
+            mass.players._handle_cmd_power.reset_mock()
+            await ugp.power(False)
+            assert mass.players._handle_cmd_power.await_count == 2
+            assert {
+                call.args for call in mass.players._handle_cmd_power.await_args_list
+            } == {("m1", False), ("m2", False)}
+            assert ugp.powered is False
+        assert not ugp.is_active_session
+        assert ugp._attr_powered is None
+        mass.players._handle_cmd_stop.assert_not_awaited()
+        mass.players._handle_play_media.assert_not_awaited()
+
+    def test_missing_and_non_native_members(self) -> None:
+        ugp, mass, _, m2 = self._setup()
+        ugp._attr_static_group_members.append("missing")
+        m2.state.powered = True
+        assert ugp.powered is False
+        m2.state.power_control = PLAYER_CONTROL_FAKE
+        # Re-evaluate the cached control selection as in update_state.
+        ugp._cache.clear()
+        assert not ugp.physical_group_power
+        assert PlayerFeature.POWER not in ugp.supported_features
+        assert mass.players._handle_cmd_power.await_count == 0

@@ -19,6 +19,7 @@ from music_assistant_models.player import PlayerMedia
 from music_assistant.constants import DEFAULT_STREAM_HEADERS, DLNA_CONTENT_FEATURES_REALTIME
 from music_assistant.controllers.players.constants import PlayerLockPurpose
 from music_assistant.controllers.streams.constants import PacingProfile, output_pacing_args
+from music_assistant.helpers.audio import pcm_container_bit_depth
 from music_assistant.helpers.ffmpeg import get_ffmpeg_stream
 from music_assistant.helpers.playback_metadata import display_title, resolve_playback_metadata
 from music_assistant.helpers.upnp import create_didl_metadata
@@ -222,6 +223,8 @@ class GaplessAudioSource:
     async def _produce(self) -> None:
         segment = self.first
         last_check = 0.0
+        frame_bytes = self.pcm.channels * (pcm_container_bit_depth(self.pcm.bit_depth) // 8)
+        tail = b""
         try:
             # One PCM generator/Spotify claim survives every downstream FLAC EOF.
             source = self.mass.streams.get_stream(self.media, self.pcm, self.player.player_id)
@@ -229,6 +232,14 @@ class GaplessAudioSource:
                 async for chunk in source:
                     if not self._active():
                         return
+                    # Source chunks are time-based, not necessarily aligned to a
+                    # complete interleaved PCM frame. An encoder must never end or
+                    # start between channel samples (e.g. 8467 bytes for s32le stereo).
+                    data = tail + chunk
+                    size = len(data) - len(data) % frame_bytes
+                    chunk, tail = data[:size], data[size:]
+                    if not chunk:
+                        continue
                     now = time.monotonic()
                     if (
                         self.ready.is_set()
@@ -250,6 +261,11 @@ class GaplessAudioSource:
                                     successor.url.removeprefix(self.mass.streams.base_url), None
                                 )
                     await self._put(segment, chunk)
+                if tail:
+                    self.player.logger.debug(
+                        "DLNA gapless source: discarded %s trailing incomplete PCM bytes",
+                        len(tail),
+                    )
                 await self._put(segment, None)
                 async with asyncio.timeout(HANDOFF_TIMEOUT):
                     await segment.finished.wait()
@@ -316,6 +332,11 @@ class GaplessAudioSource:
             await response.write_eof()
             self.player.logger.debug("DLNA gapless source: EOF %r", segment.media.title)
             completed = True
+            return response
+        except (BrokenPipeError, ConnectionResetError, ConnectionError):
+            self.player.logger.debug(
+                "DLNA gapless source: renderer disconnected during %r", segment.media.title
+            )
             return response
         finally:
             segment.finished.set()

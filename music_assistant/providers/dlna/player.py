@@ -23,7 +23,7 @@ from music_assistant_models.enums import (
     PlayerFeature,
     PlayerType,
 )
-from music_assistant_models.errors import PlayerUnavailableError
+from music_assistant_models.errors import PlayerCommandFailed, PlayerUnavailableError
 from music_assistant_models.player import PlayerSource
 
 from music_assistant.constants import VERBOSE_LOG_LEVEL
@@ -38,6 +38,7 @@ from .constants import (
     CONF_EXPERIMENTAL_LIVE_METADATA,
     PLAYER_CONFIG_ENTRIES,
 )
+from .frontier_power import POWER_POLL_INTERVAL, FrontierPowerClient, FrontierPowerError
 from .gapless_source import GaplessAudioSource
 
 if TYPE_CHECKING:
@@ -124,6 +125,11 @@ class DLNAPlayer(Player):
         self.force_poll = False  # used, if connection is lost
         self._live_metadata_session: _LiveMetadataSession | None = None
         self._gapless_source: GaplessAudioSource | None = None
+        self._frontier_power_client: FrontierPowerClient | None = None
+        self._frontier_power_state: bool | None = None
+        self._frontier_power_reachable = False
+        self._frontier_power_lock = asyncio.Lock()
+        self._frontier_power_last_poll = float("-inf")
 
         self._observed_playback_state: PlaybackState | None = None
         self._playing_since: float | None = None
@@ -160,14 +166,48 @@ class DLNAPlayer(Player):
             self.logger.debug("Ignoring %s - passive stereo pair speaker", self.device.name)
             return False
 
+        await self._discover_frontier_power()
         self.set_static_attributes()
         await self.mass.players.register_or_update(self)
         return True
 
+    @property
+    def frontier_power_state(self) -> bool | None:
+        """Return the last confirmed physical power state, if supported."""
+        return self._frontier_power_state
+
+    @property
+    def frontier_power_reachable(self) -> bool:
+        """Return whether the confirmed native control is currently reachable."""
+        return self._frontier_power_reachable
+
+    async def set_frontier_power(self, powered: bool) -> None:
+        """Switch physical power separately from the DLNA transport."""
+        if self._frontier_power_client is None or self._frontier_power_state is None:
+            raise PlayerCommandFailed("Frontier Silicon power control is not available.")
+        async with self._frontier_power_lock:
+            try:
+                state = await self._frontier_power_client.set_power(powered)
+            except FrontierPowerError as err:
+                raise PlayerCommandFailed(str(err)) from None
+            self._frontier_power_last_poll = time.monotonic()
+            self._update_frontier_power(state, reachable=True)
+        if powered and not self.device:
+            self.force_poll = True
+            try:
+                await self._device_connect()
+            except UpnpError:
+                # The physical device is on; UPnP can take longer to come back.
+                return
+            if self.device:
+                self.set_static_attributes()
+                await self.set_dynamic_attributes()
+                self.update_state()
+
     def set_static_attributes(self) -> None:
         """Set static attributes."""
         self._attr_needs_poll = True
-        self._attr_poll_interval = 30
+        self._attr_poll_interval = POWER_POLL_INTERVAL if self._frontier_power_client else 30
         self._set_player_features()
 
     async def set_dynamic_attributes(self) -> None:
@@ -464,6 +504,7 @@ class DLNAPlayer(Player):
 
     async def poll(self) -> None:
         """Poll player for state updates."""
+        await self._poll_frontier_power()
         # try to reconnect the device if the connection was lost
         if not self.device:
             if not self.force_poll:
@@ -510,6 +551,53 @@ class DLNAPlayer(Player):
         """Handle logic when the player is unloaded from the Player controller."""
         await super().on_unload()
         await self._device_disconnect()
+
+    async def _discover_frontier_power(self) -> None:
+        """Use SSDP device identity and address; confirm FSAPI without switching power."""
+        if self.device is None:
+            return
+        client = FrontierPowerClient.from_renderer(
+            self.mass.http_session, self.device.manufacturer, self.description_url
+        )
+        async with self._frontier_power_lock:
+            previous = self._frontier_power_client
+            if previous is not None and client is not None and previous.ip == client.ip:
+                return
+            self._frontier_power_client = client
+            self._frontier_power_last_poll = float("-inf")
+            self._update_frontier_power(None, reachable=False)
+        await self._poll_frontier_power()
+
+    async def _poll_frontier_power(self) -> None:
+        """Read confirmed power on the regular poll, including in network standby."""
+        if (
+            self._frontier_power_client is None
+            or self._frontier_power_lock.locked()
+            or time.monotonic() - self._frontier_power_last_poll < POWER_POLL_INTERVAL
+        ):
+            return
+        async with self._frontier_power_lock:
+            self._frontier_power_last_poll = time.monotonic()
+            try:
+                state = await self._frontier_power_client.get_power()
+            except FrontierPowerError:
+                self._update_frontier_power(self._frontier_power_state, reachable=False)
+                return
+            self._update_frontier_power(state, reachable=True)
+            if state and not self.device:
+                self.force_poll = True
+
+    def _update_frontier_power(self, state: bool | None, *, reachable: bool) -> None:
+        """Publish the state to the linked physical Universal Player."""
+        if self._frontier_power_state == state and self._frontier_power_reachable == reachable:
+            return
+        self._frontier_power_state = state
+        self._frontier_power_reachable = reachable
+        if self.protocol_parent_id and (
+            parent := self.mass.players.get_player(self.protocol_parent_id)
+        ):
+            if parent.initialized.is_set():
+                parent.refresh_state()
 
     async def _device_connect(self) -> None:
         """Connect DLNA/DMR Device."""

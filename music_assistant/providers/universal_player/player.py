@@ -12,12 +12,16 @@ actual playback to the underlying protocol player(s).
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
+
+from music_assistant_models.enums import PlayerFeature
+from music_assistant_models.errors import PlayerCommandFailed
 
 from music_assistant.models.protocol_backed_player import ProtocolBackedPlayer
 
 if TYPE_CHECKING:
     from music_assistant.models.player import DeviceInfo, Player
+    from music_assistant.providers.dlna.player import DLNAPlayer
 
     from .provider import UniversalPlayerProvider
 
@@ -111,6 +115,46 @@ class UniversalPlayer(ProtocolBackedPlayer):
         # a universal player does not have any features on its own,
         # it delegates to protocol players
         self._attr_supported_features = set()
+
+    @property
+    def available(self) -> bool:
+        """Remain controllable in network standby even if DLNA is temporarily offline."""
+        if (frontier := self._frontier_power_player()) and frontier.frontier_power_reachable:
+            return True
+        return super().available
+
+    @property
+    def supported_features(self) -> set[PlayerFeature]:
+        """Expose physical power only on the visible player, not the audio protocol."""
+        features = super().supported_features
+        if self._frontier_power_player() is not None:
+            return features | {PlayerFeature.POWER}
+        return features
+
+    @property
+    def powered(self) -> bool | None:
+        """Read the real Frontier Silicon state instead of simulating power."""
+        if frontier := self._frontier_power_player():
+            return frontier.frontier_power_state
+        return super().powered
+
+    async def power(self, powered: bool) -> None:
+        """Switch the linked individual Frontier device."""
+        if frontier := self._frontier_power_player():
+            await frontier.set_frontier_power(powered)
+            return
+        raise PlayerCommandFailed("Native power control is not available.")
+
+    def _frontier_power_player(self) -> DLNAPlayer | None:
+        """Find the confirmed power endpoint of this player only."""
+        for player_id in self._protocol_player_ids:
+            player = self.mass.players.get_player(player_id)
+            if player is None or player.provider.domain != "dlna":
+                continue
+            dlna = cast("DLNAPlayer", player)
+            if dlna.frontier_power_state is not None:
+                return dlna
+        return None
 
     @property
     def name(self) -> str | None:

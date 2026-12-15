@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from ipaddress import IPv4Address
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 from xml.etree import ElementTree
 
 from aiohttp import ClientError, ClientTimeout
@@ -14,6 +15,8 @@ if TYPE_CHECKING:
 
 MAX_XML_BYTES = 4096
 POWER_PATH = "netRemote.sys.power"
+DEFAULT_PIN = "1234"
+POWER_POLL_INTERVAL = 15
 
 
 class FrontierPowerError(Exception):
@@ -61,6 +64,20 @@ class FrontierPowerClient:
         self._session = session
         self.ip = validate_ip(ip)
         self._pin = validate_pin(pin)
+
+    @classmethod
+    def from_renderer(
+        cls, session: ClientSession, manufacturer: str | None, description_url: str
+    ) -> FrontierPowerClient | None:
+        """Create a client only for an identified Frontier renderer on a private IPv4."""
+        vendor = (manufacturer or "").casefold()
+        if not any(name in vendor for name in ("frontier silicon", "frontier smart technologies")):
+            return None
+        try:
+            host = urlparse(description_url).hostname
+            return cls(session, host, DEFAULT_PIN) if host else None
+        except ValueError:
+            return None
 
     async def _request(self, powered: bool | None = None) -> bool | None:
         method = "GET" if powered is None else "SET"

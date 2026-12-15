@@ -6,6 +6,7 @@ from contextlib import suppress
 from unittest.mock import MagicMock, patch
 
 import pytest
+from music_assistant_models.enums import ContentType, MediaType
 from music_assistant_models.player import PlayerMedia
 
 from music_assistant.providers.dlna.gapless_source import (
@@ -22,6 +23,7 @@ async def test_encoder_can_prepare_before_get_and_preserves_order() -> None:
     source.pcm = MagicMock()
     source.output = MagicMock()
     source.filter_params = []
+    source.group_stream = None
     segment = _Segment("http://server/next.flac", PlayerMedia(uri="next"), "next")
     payloads = [bytes([index]) * 32 for index in range(ENCODED_QUEUE_CHUNKS + 2)]
 
@@ -80,6 +82,8 @@ def test_segment_response_uses_player_http_profile(
     source = object.__new__(GaplessAudioSource)
     source.player = MagicMock()
     source.player.get_config_value.return_value = profile
+    source.group = None
+    source.group_stream = None
     source.output = MagicMock()
     with patch(
         "music_assistant.providers.dlna.gapless_source.calculate_content_length",
@@ -93,3 +97,97 @@ def test_segment_response_uses_player_http_profile(
         assert response.keep_alive is False
     else:
         calculate.assert_not_called()
+
+
+async def test_group_member_reuses_pinned_multiplexer() -> None:
+    """Group members subscribe to the group PCM instead of claiming the provider again."""
+    from music_assistant.providers.universal_group.player import UniversalGroupPlayer
+
+    player = MagicMock()
+    player.player_id = "block"
+    player.protocol_parent_id = None
+    player.get_config_value.return_value = "forced_content_length"
+    group = MagicMock(spec=UniversalGroupPlayer)
+    group.group_members = ["block", "other"]
+    group.stream = MagicMock()
+    group.stream.done = False
+    group.stream.session_id = "session"
+    group.stream.queue_id = "group"
+    output = MagicMock(content_type=ContentType.FLAC, bit_depth=24)
+    group.get_session_output_format.return_value = (output, "flac")
+    player.mass.players.get_player.return_value = group
+    player.mass.players.get_audio_source_session.return_value = None
+    media = PlayerMedia(
+        uri="http://server/ugp/group.flac?player_id=block",
+        media_type=MediaType.FLOW_STREAM,
+        source_id="group",
+        queue_session_id="session",
+        custom_data={"ugp_player_id": "group", "ugp_gapless_initial": True},
+    )
+    with patch.object(GaplessAudioSource, "__init__", return_value=None) as init:
+        assert await GaplessAudioSource._create_group_member(player, media, media.uri)
+        assert init.call_args.kwargs["group_stream"] is group.stream
+        assert init.call_args.args[2:4] == (None, None)
+        assert init.call_args.args[4] is group.stream.base_pcm_format
+        assert init.call_args.args[5] is output
+        # The late join and unsupported codecs keep the original group stream.
+        media.custom_data["ugp_gapless_initial"] = False
+        assert await GaplessAudioSource._create_group_member(player, media, media.uri) is None
+        media.custom_data["ugp_gapless_initial"] = True
+        output.content_type = ContentType.MP3
+        assert await GaplessAudioSource._create_group_member(player, media, media.uri) is None
+        init.assert_called_once()
+    player.mass.streams.get_stream.assert_not_called()
+
+
+def test_group_position_does_not_reset_at_title_change() -> None:
+    """Group queue timing remains cumulative even as the renderer changes URI."""
+    source = object.__new__(GaplessAudioSource)
+    source.output = MagicMock(sample_rate=48000)
+    source._group_positions = {"first": 0, "second": 48000 * 25}
+    assert source.group_elapsed_time("first", 12.5) == 12.5
+    assert source.group_elapsed_time("second", 1.5) == 26.5
+
+
+def test_group_forced_length_uses_existing_group_profile() -> None:
+    """Preserve the forced HTTP length and explicitly close each segment at EOF."""
+    source = object.__new__(GaplessAudioSource)
+    source.player = MagicMock()
+    source.group = MagicMock()
+    source.group_stream = MagicMock()
+    source.player.get_config_value.return_value = "forced_content_length"
+    response = source._create_response()
+    assert response.content_length == 4294967296
+    assert response.keep_alive is False
+
+
+async def test_group_producer_has_one_subscription_and_preserves_pcm() -> None:
+    """Closing individual FLAC files does not reopen or duplicate the group audio."""
+    source = object.__new__(GaplessAudioSource)
+    source.player = MagicMock()
+    source.mass = MagicMock()
+    source.session = None
+    source.group_stream = MagicMock()
+    source.group = MagicMock()
+    source.pcm = MagicMock(channels=2, bit_depth=32)
+    source.first = _Segment("first", PlayerMedia(uri="first"), "first")
+    source.first.finished.set()
+    source._stage_task = None
+    source.ready = asyncio.Event()
+    source._staging_failed = False
+    source.closed = False
+
+    async def raw() -> AsyncGenerator[bytes]:
+        yield b"123"
+        yield b"4567890123456"
+
+    source.group_stream.subscribe_raw.side_effect = raw
+    with (
+        patch.object(source, "_active", return_value=True),
+        patch.object(source, "close"),
+    ):
+        await source._produce()
+    assert await source.first.queue.get() == b"1234567890123456"
+    assert await source.first.queue.get() is None
+    source.mass.streams.get_stream.assert_not_called()
+    source.group_stream.subscribe_raw.assert_called_once()

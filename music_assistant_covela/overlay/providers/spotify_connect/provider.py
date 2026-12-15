@@ -324,6 +324,13 @@ class SpotifyConnectProvider(PluginProvider):
         daemon = self._daemons.get(player_id)
         return [daemon.audio_source] if daemon else []
 
+    def get_cached_audio_source_metadata(self, source_id: str) -> StreamMetadata | None:
+        """Return metadata already reported by the active Spotify Connect backend."""
+        daemon = self._daemons.get(source_id)
+        if daemon is None or not daemon.spotify_session_active:
+            return None
+        return daemon.stream_metadata
+
     async def get_stream_details(self, item_id: str, media_type: MediaType) -> StreamDetails:
         """
         Return StreamDetails for streaming the Spotify Connect audio.

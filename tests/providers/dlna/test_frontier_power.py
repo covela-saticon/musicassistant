@@ -29,6 +29,36 @@ def test_frontier_renderer_discovery() -> None:
     session.get.assert_not_called()
 
 
+def test_block_c_with_empty_manufacturer() -> None:
+    session = MagicMock()
+    client = FrontierPowerClient.from_renderer(
+        session, " ", "http://192.168.7.31:8080/dd.xml", model="BLOCKC"
+    )
+    assert client is not None
+    assert client.ip == "192.168.7.31"
+    assert FrontierPowerClient.from_renderer(
+        session, " ", "http://192.168.7.31:8080/dd.xml", model="Other"
+    ) is None
+    assert FrontierPowerClient.from_renderer(
+        session, " ", "http://8.8.8.8:8080/dd.xml", model="BLOCKC"
+    ) is None
+    session.get.assert_not_called()
+
+
+def test_frontier_firmware_with_unbranded_model() -> None:
+    session = MagicMock()
+    client = FrontierPowerClient.from_renderer(
+        session,
+        "",
+        "http://192.168.7.31:8080/dd.xml",
+        model="Other",
+        model_description="ir-mmi-FS2026-0500-0668_V2.12.23.EX70630-1A7",
+    )
+    assert client is not None
+    assert client.ip == "192.168.7.31"
+    session.get.assert_not_called()
+
+
 async def test_exact_native_http_commands() -> None:
     session = MagicMock()
     response = MagicMock(status=200)

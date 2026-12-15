@@ -557,7 +557,11 @@ class DLNAPlayer(Player):
         if self.device is None:
             return
         client = FrontierPowerClient.from_renderer(
-            self.mass.http_session, self.device.manufacturer, self.description_url
+            self.mass.http_session,
+            self.device.manufacturer,
+            self.description_url,
+            model=self.device.model_name,
+            model_description=self.device.model_description,
         )
         async with self._frontier_power_lock:
             previous = self._frontier_power_client

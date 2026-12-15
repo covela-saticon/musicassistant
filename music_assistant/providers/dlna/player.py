@@ -331,6 +331,7 @@ class DLNAPlayer(Player):
             url,
             combine_artist=combine_artist,
             include_stream_metadata=True,
+            unicode_text=True,
             live_track_id=gapless.first.item_id if gapless else None,
         )
         title = display_title(metadata, combine_artist) or media.uri
@@ -394,7 +395,11 @@ class DLNAPlayer(Player):
         metadata = resolve_playback_metadata(self.mass, media)
         combine_artist = self.get_config_value(CONF_COMBINE_ARTIST_TITLE, False)
         didl_metadata = create_didl_metadata(
-            metadata, url, combine_artist=combine_artist, include_stream_metadata=True
+            metadata,
+            url,
+            combine_artist=combine_artist,
+            include_stream_metadata=True,
+            unicode_text=True,
         )
         title = display_title(metadata, combine_artist) or media.uri
         try:
@@ -765,7 +770,11 @@ class DLNAPlayer(Player):
             )
             combine = self.get_config_value(CONF_COMBINE_ARTIST_TITLE, False)
             didl = create_didl_metadata(
-                metadata, live.url, combine_artist=combine, include_stream_metadata=True
+                metadata,
+                live.url,
+                combine_artist=combine,
+                include_stream_metadata=True,
+                unicode_text=True,
             )
             title = display_title(metadata, combine) or live.url
             assert self.device is not None

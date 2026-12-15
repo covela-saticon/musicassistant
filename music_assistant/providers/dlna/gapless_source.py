@@ -30,7 +30,11 @@ from music_assistant.helpers.playback_metadata import display_title, resolve_pla
 from music_assistant.helpers.upnp import create_didl_metadata
 from music_assistant.models.plugin import PluginProvider
 
-from .constants import CONF_COMBINE_ARTIST_TITLE, CONF_EXPERIMENTAL_GAPLESS_SOURCE
+from .constants import (
+    CONF_COMBINE_ARTIST_TITLE,
+    CONF_EXPERIMENTAL_GAPLESS_GROUP,
+    CONF_EXPERIMENTAL_GAPLESS_SOURCE,
+)
 
 if TYPE_CHECKING:
     from music_assistant_models.media_items import AudioFormat
@@ -51,6 +55,7 @@ QUEUE_CHUNKS = 100
 ENCODED_QUEUE_CHUNKS = 8
 HANDOFF_TIMEOUT = 15
 NEXT_READY_TIMEOUT = 0.75
+GROUP_MIN_SEGMENT_SECONDS = 5
 
 
 @dataclass(slots=True)
@@ -69,6 +74,7 @@ class _Segment:
     encoding_failed: bool = False
     successor: _Segment | None = None
     requested: bool = False
+    first_write_at: float | None = None
     finished: asyncio.Event = field(default_factory=asyncio.Event)
 
 
@@ -117,11 +123,18 @@ class GaplessAudioSource:
             if isinstance(provider, PluginProvider):
                 metadata = provider.get_cached_audio_source_metadata(session.source_id)
         self.first = self._new_segment(
-            replace(initial, stream_duration=self._remaining_duration(metadata))
+            replace(
+                initial,
+                stream_duration=self._remaining_duration(metadata),
+                queue_item_id=(media.custom_data or {}).get("ugp_queue_item_id")
+                if group is not None and session is None else initial.queue_item_id,
+            )
         )
         if group is not None:
             self._group_positions[self.first.url] = 0
         self._last_group_media = self.first.media
+        self._last_group_item_id = (media.custom_data or {}).get("ugp_queue_item_id")
+        self._group_initial_item_seen = False
         self._staging_failed = False
         self._observed_metadata: tuple[str, str | None, str | None, str | None] | None = None
 
@@ -132,7 +145,7 @@ class GaplessAudioSource:
         """Set up the experiment for a direct source or opted-in group member."""
         if media.media_type == MediaType.FLOW_STREAM and player.get_config_value(
             CONF_EXPERIMENTAL_GAPLESS_SOURCE, False
-        ):
+        ) and player.get_config_value(CONF_EXPERIMENTAL_GAPLESS_GROUP, False):
             return await cls._create_group_member(player, media, normal_url)
         if (
             media.media_type != MediaType.AUDIO_SOURCE
@@ -230,7 +243,11 @@ class GaplessAudioSource:
                 or session.playback_session_id != stream.session_id
             ):
                 return None
-        elif not stream.queue_id or not player.mass.player_queues.get(stream.queue_id):
+        elif (
+            not stream.queue_id
+            or not custom.get("ugp_queue_item_id")
+            or not player.mass.player_queues.get(stream.queue_id)
+        ):
             return None
         try:
             plan = player.mass.streams.audio.get_player_output_plan(
@@ -331,7 +348,17 @@ class GaplessAudioSource:
                 and current.title
                 and self.group_stream is not None
                 and current.source_id == self.group_stream.queue_id
+                and current.queue_item_id
             ):
+                # Queue state adds a version suffix (e.g. Radio Edit) to its title.
+                # That is not a new audio item. Do not cut the brand-new renderer
+                # stream when its displayed metadata disagrees with that snapshot.
+                if current.queue_item_id == self._last_group_item_id:
+                    self._group_initial_item_seen = True
+                    return self._last_group_media
+                if not self._group_initial_item_seen:
+                    return self._last_group_media
+                self._last_group_item_id = current.queue_item_id
                 remaining = (
                     max(0, int(current.duration - (current.elapsed_time or 0)))
                     if current.duration else None
@@ -342,6 +369,7 @@ class GaplessAudioSource:
                     artist=current.artist,
                     album=current.album,
                     image_url=current.image_url,
+                    queue_item_id=current.queue_item_id,
                     stream_duration=remaining or None,
                 )
             return self._last_group_media
@@ -385,7 +413,10 @@ class GaplessAudioSource:
             device = self.player.device
             if not self._active() or not device or device.current_track_uri != current.url:
                 return False
-            if not self.player.get_config_value(CONF_EXPERIMENTAL_GAPLESS_SOURCE, False):
+            if not self.player.get_config_value(CONF_EXPERIMENTAL_GAPLESS_SOURCE, False) or (
+                self.group is not None
+                and not self.player.get_config_value(CONF_EXPERIMENTAL_GAPLESS_GROUP, False)
+            ):
                 self._staging_failed = True
                 return False
             combine = self.player.get_config_value(CONF_COMBINE_ARTIST_TITLE, False)
@@ -480,7 +511,17 @@ class GaplessAudioSource:
                     ):
                         last_check = now
                         metadata = self._metadata()
-                        if self._identity(metadata) != self._identity(segment.media):
+                        group_ready = self.group is None or (
+                            segment.first_write_at is not None
+                            and now - segment.first_write_at >= GROUP_MIN_SEGMENT_SECONDS
+                        )
+                        changed = self._identity(metadata) != self._identity(segment.media)
+                        if self.group is not None and self.session is None:
+                            changed = (
+                                metadata.queue_item_id is not None
+                                and metadata.queue_item_id != segment.media.queue_item_id
+                            )
+                        if group_ready and changed:
                             successor = self._new_segment(metadata)
                             self._stage_task = asyncio.create_task(
                                 self._stage_next(segment, successor)
@@ -524,10 +565,9 @@ class GaplessAudioSource:
                 input_format=copy(self.pcm),
                 output_format=copy(self.output),
                 filter_params=self.filter_params,
-                extra_input_args=(
-                    None if self.group_stream is not None
-                    else output_pacing_args(PacingProfile.LOW_LATENCY)
-                ),
+                # The shared group runner can deliver a ten-second burst. Cap the
+                # per-renderer readrate too, as in the tested direct DLNA stream.
+                extra_input_args=output_pacing_args(PacingProfile.LOW_LATENCY),
                 extra_output_args=self._flac_tags(segment.media),
             )
             async with aclosing(encoded):
@@ -569,10 +609,7 @@ class GaplessAudioSource:
             # Use the normal live-stream compatibility length. It is not the
             # actual encoded size; each segment must close the HTTP connection
             # at EOF so the tested renderer can advance to its staged URI.
-            response.content_length = (
-                4294967296 if self.group_stream is not None
-                else calculate_content_length(self.output, 12 * 3600)
-            )
+            response.content_length = calculate_content_length(self.output, 12 * 3600)
             response.force_close()
         elif profile == "chunked":
             response.enable_chunked_encoding()
@@ -628,6 +665,7 @@ class GaplessAudioSource:
                 now = time.monotonic()
                 max_gap = max(max_gap, now - last_write)
                 if sent == 0:
+                    segment.first_write_at = now
                     self.player.logger.debug(
                         "DLNA gapless source: first bytes for %r after %.3fs",
                         segment.media.title,

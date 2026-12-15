@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from music_assistant_models.enums import MediaType
@@ -58,12 +58,14 @@ def _media(media_type: MediaType) -> PlayerMedia:
 async def test_global_radio_codec(setting: str, media_type: MediaType) -> None:
     """Only radio playback overrides the player's configured lossless codec."""
     controller = _controller("flac", False)
-    controller.mass.config.get_raw_core_config_value.side_effect = (
-        lambda domain, key, default=None: (
+    with patch.object(
+        controller.mass.config,
+        "get_raw_core_config_value",
+        side_effect=lambda domain, key, default=None: (
             setting if domain == "streams" and key == CONF_RADIO_OUTPUT_CODEC else default
-        )
-    )
-    url = await controller.resolve_stream_url("player-1", _media(media_type))
+        ),
+    ):
+        url = await controller.resolve_stream_url("player-1", _media(media_type))
     expected = "mp3" if setting == "mp3" and media_type == MediaType.RADIO else "flac"
     assert url.endswith(f".{expected}")
 
@@ -71,10 +73,10 @@ async def test_global_radio_codec(setting: str, media_type: MediaType) -> None:
 async def test_radio_override_preserves_group_url_and_wav_live_source() -> None:
     """Already resolved group URLs and the live source WAV preference are not rewritten."""
     controller = _controller("flac", True)
-    controller.mass.config.get_raw_core_config_value.return_value = "mp3"
     group_media = _media(MediaType.FLOW_STREAM)
     group_media.uri = "http://mass:8097/ugp/group.flac?player_id=player-1"
-    assert await controller.resolve_stream_url("player-1", group_media) == group_media.uri
-    assert (
-        await controller.resolve_stream_url("player-1", _media(MediaType.AUDIO_SOURCE))
-    ).endswith(".wav")
+    with patch.object(controller.mass.config, "get_raw_core_config_value", return_value="mp3"):
+        assert await controller.resolve_stream_url("player-1", group_media) == group_media.uri
+        assert (
+            await controller.resolve_stream_url("player-1", _media(MediaType.AUDIO_SOURCE))
+        ).endswith(".wav")

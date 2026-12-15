@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator
 from contextlib import suppress
 from unittest.mock import MagicMock, patch
 
+import pytest
 from music_assistant_models.player import PlayerMedia
 
 from music_assistant.providers.dlna.gapless_source import (
@@ -62,3 +63,33 @@ async def test_encoder_can_prepare_before_get_and_preserves_order() -> None:
                 first_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await first_task
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected_length", "expected_chunked"),
+    [
+        ("forced_content_length", 8_538_747_840, False),
+        ("chunked", None, True),
+        ("no_content_length", None, False),
+    ],
+)
+def test_segment_response_uses_player_http_profile(
+    profile: str, expected_length: int | None, expected_chunked: bool
+) -> None:
+    """Apply the stable live HTTP profile before preparing either HEAD or GET."""
+    source = object.__new__(GaplessAudioSource)
+    source.player = MagicMock()
+    source.player.get_config_value.return_value = profile
+    source.output = MagicMock()
+    with patch(
+        "music_assistant.providers.dlna.gapless_source.calculate_content_length",
+        return_value=8_538_747_840,
+    ) as calculate:
+        response = source._create_response()
+    assert response.content_length == expected_length
+    assert response.chunked is expected_chunked
+    if profile == "forced_content_length":
+        calculate.assert_called_once_with(source.output, 12 * 3600)
+        assert response.keep_alive is False
+    else:
+        calculate.assert_not_called()

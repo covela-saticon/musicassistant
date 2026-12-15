@@ -1,0 +1,326 @@
+"""Experimental DLNA handoff for a single live Spotify Connect source."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import aclosing
+from copy import copy
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
+from uuid import uuid4
+
+from aiohttp import web
+from async_upnp_client.exceptions import UpnpError
+from music_assistant_models.enums import ContentType, MediaType
+from music_assistant_models.player import PlayerMedia
+
+from music_assistant.constants import DEFAULT_STREAM_HEADERS, DLNA_CONTENT_FEATURES_REALTIME
+from music_assistant.controllers.players.constants import PlayerLockPurpose
+from music_assistant.controllers.streams.constants import PacingProfile, output_pacing_args
+from music_assistant.helpers.ffmpeg import get_ffmpeg_stream
+from music_assistant.helpers.playback_metadata import display_title, resolve_playback_metadata
+from music_assistant.helpers.upnp import create_didl_metadata
+from music_assistant.models.plugin import PluginProvider
+
+from .constants import CONF_COMBINE_ARTIST_TITLE, CONF_EXPERIMENTAL_GAPLESS_SOURCE
+
+if TYPE_CHECKING:
+    from music_assistant_models.media_items import AudioFormat
+    from music_assistant_models.streamdetails import StreamDetails
+
+    from music_assistant.controllers.players.audio_sources import AudioSourceSession
+    from music_assistant.helpers.dsp import ComplexFilter
+
+    from .player import DLNAPlayer
+
+# The upstream reader is paced by StreamsController. Keep only a small bounded
+# amount of PCM in memory (normally 100 * 24 ms) during renderer handoffs.
+QUEUE_CHUNKS = 100
+HANDOFF_TIMEOUT = 15
+
+
+@dataclass(slots=True)
+class _Segment:
+    url: str
+    media: PlayerMedia
+    queue: asyncio.Queue[bytes | None] = field(
+        default_factory=lambda: asyncio.Queue(maxsize=QUEUE_CHUNKS)
+    )
+    requested: bool = False
+    finished: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+class GaplessAudioSource:
+    """Keep one upstream audio source claim across successive HTTP FLAC streams."""
+
+    def __init__(
+        self,
+        player: DLNAPlayer,
+        media: PlayerMedia,
+        session: AudioSourceSession,
+        details: StreamDetails,
+        pcm: AudioFormat,
+        output: AudioFormat,
+        filter_params: Sequence[str | ComplexFilter],
+    ) -> None:
+        """Register a session-scoped route for the renderer."""
+        self.player = player
+        self.mass = player.mass
+        self.media = media
+        self.session = session
+        self.details = details
+        self.pcm = pcm
+        self.output = output
+        self.filter_params = filter_params
+        self.closed = False
+        self.ready = asyncio.Event()
+        self._producer: asyncio.Task[None] | None = None
+        self._handlers: set[asyncio.Task] = set()
+        self._segments: dict[str, _Segment] = {}
+        self._prefix = f"/dlna_live/{uuid4().hex}/"
+        self._remove_route = self.mass.streams.register_dynamic_route(
+            f"{self._prefix}*", self._serve
+        )
+        self.first = self._new_segment(resolve_playback_metadata(self.mass, media))
+        self._staging_failed = False
+
+    @classmethod
+    async def create(
+        cls, player: DLNAPlayer, media: PlayerMedia, normal_url: str
+    ) -> GaplessAudioSource | None:
+        """Set up the experiment only for a single Spotify Connect FLAC output."""
+        if (
+            media.media_type != MediaType.AUDIO_SOURCE
+            or not player.get_config_value(CONF_EXPERIMENTAL_GAPLESS_SOURCE, False)
+            or not normal_url.endswith(".flac")
+            or not media.source_id
+            or not media.queue_session_id
+            or media.source_id != (player.protocol_parent_id or player.player_id)
+        ):
+            return None
+        session = player.mass.players.get_audio_source_session(media.source_id)
+        owner = player.mass.players.get_player(media.source_id)
+        if (
+            session is None
+            or session.playback_session_id != media.queue_session_id
+            or owner is None
+            or any(member != owner.player_id for member in owner.state.group_members)
+        ):
+            return None
+        provider = player.mass.get_provider(session.provider_instance_id)
+        if not isinstance(provider, PluginProvider) or provider.domain != "spotify_connect":
+            return None
+        try:
+            details = session.streamdetails or await provider.get_stream_details(
+                session.source_id, MediaType.AUDIO_SOURCE
+            )
+            streams = player.mass.streams
+            pcm = await streams.audio.select_pcm_format(
+                player=player, streamdetails=details, crossfade_enabled=False
+            )
+            output = await streams.audio.get_output_format(
+                output_format_str="flac",
+                player=player,
+                content_sample_rate=pcm.sample_rate,
+                content_bit_depth=pcm.bit_depth,
+                media_type=MediaType.AUDIO_SOURCE,
+            )
+            if output.content_type != ContentType.FLAC or output.bit_depth != 24:
+                return None
+            params = streams.audio.get_player_output_plan(
+                player_id=player.player_id,
+                input_format=pcm,
+                output_format=output,
+                shared_player_ids=player.state.group_members,
+                queue_id=session.player_id,
+                session_id=session.playback_session_id,
+            ).filter_params
+            if player.mass.players.get_audio_source_session(media.source_id) is not session:
+                return None
+            return cls(player, media, session, details, pcm, output, params)
+        except Exception:
+            player.logger.exception("DLNA gapless source setup failed; using normal playback")
+            return None
+
+    def close(self) -> None:
+        """Cancel the producer and consumers, forget routes and discard buffered PCM."""
+        if self.closed:
+            return
+        self.closed = True
+        self._remove_route()
+        current = asyncio.current_task()
+        for task in [self._producer, *self._handlers]:
+            if task is not None and task is not current and not task.done():
+                task.cancel()
+        for segment in [self.first, *self._segments.values()]:
+            while not segment.queue.empty():
+                segment.queue.get_nowait()
+        self._segments.clear()
+
+    def _new_segment(self, media: PlayerMedia) -> _Segment:
+        path = f"{self._prefix}{uuid4().hex}.flac"
+        segment = _Segment(f"{self.mass.streams.base_url}{path}", media)
+        self._segments[path] = segment
+        return segment
+
+    def _active(self) -> bool:
+        return (
+            not self.closed
+            and self.mass.players.get_audio_source_session(self.session.player_id) is self.session
+        )
+
+    def _metadata(self) -> PlayerMedia:
+        metadata = self.session.stream_metadata
+        if metadata is None or not metadata.title:
+            return self.first.media
+        return replace(
+            self.media,
+            title=metadata.title,
+            artist=metadata.artist,
+            album=metadata.album,
+            image_url=metadata.image_url,
+        )
+
+    @staticmethod
+    def _identity(media: PlayerMedia) -> tuple[str | None, str | None, str | None]:
+        return media.title, media.artist, media.album
+
+    async def _stage_next(self, current: _Segment, next_segment: _Segment) -> bool:
+        await self.ready.wait()
+        lock_id = self.player.protocol_parent_id or self.player.player_id
+        async with self.mass.players.get_player_lock(lock_id, PlayerLockPurpose.PLAYBACK):
+            device = self.player.device
+            if not self._active() or not device or device.current_track_uri != current.url:
+                return False
+            if not self.player.get_config_value(CONF_EXPERIMENTAL_GAPLESS_SOURCE, False):
+                self._staging_failed = True
+                return False
+            combine = self.player.get_config_value(CONF_COMBINE_ARTIST_TITLE, False)
+            metadata = next_segment.media
+            didl = create_didl_metadata(
+                metadata, next_segment.url, combine_artist=combine, include_stream_metadata=True
+            )
+            title = display_title(metadata, combine) or next_segment.url
+            try:
+                async with asyncio.timeout(HANDOFF_TIMEOUT):
+                    await device.async_set_next_transport_uri(next_segment.url, title, didl)
+            except (UpnpError, TimeoutError, OSError):
+                self._staging_failed = True
+                self.player.logger.warning(
+                    "DLNA gapless source: SetNext failed; keeping current stream", exc_info=True
+                )
+                return False
+            self.player.logger.info("DLNA gapless source: prepared next title %r", title)
+            return True
+
+    async def _put(self, segment: _Segment, chunk: bytes | None) -> None:
+        async with asyncio.timeout(HANDOFF_TIMEOUT):
+            await segment.queue.put(chunk)
+
+    async def _produce(self) -> None:
+        segment = self.first
+        last_check = 0.0
+        try:
+            # One PCM generator/Spotify claim survives every downstream FLAC EOF.
+            source = self.mass.streams.get_stream(self.media, self.pcm, self.player.player_id)
+            async with aclosing(source):
+                async for chunk in source:
+                    if not self._active():
+                        return
+                    now = time.monotonic()
+                    if (
+                        self.ready.is_set()
+                        and not self._staging_failed
+                        and now - last_check >= 0.25
+                    ):
+                        last_check = now
+                        metadata = self._metadata()
+                        if self._identity(metadata) != self._identity(segment.media):
+                            successor = self._new_segment(metadata)
+                            if await self._stage_next(segment, successor):
+                                # Acknowledge the next URI before ending the current
+                                # encoder. The boundary is approximate: metadata
+                                # events and PCM are not sample-synchronized.
+                                await self._put(segment, None)
+                                segment = successor
+                            else:
+                                self._segments.pop(
+                                    successor.url.removeprefix(self.mass.streams.base_url), None
+                                )
+                    await self._put(segment, chunk)
+                await self._put(segment, None)
+                async with asyncio.timeout(HANDOFF_TIMEOUT):
+                    await segment.finished.wait()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.player.logger.exception("DLNA gapless source stopped unexpectedly")
+        finally:
+            self.close()
+
+    async def _segment_pcm(self, segment: _Segment) -> AsyncGenerator[bytes]:
+        while self._active():
+            chunk = await segment.queue.get()
+            if chunk is None:
+                return
+            yield chunk
+
+    async def _serve(self, request: web.Request) -> web.StreamResponse:
+        segment = self._segments.get(request.path)
+        if segment is None or not self._active():
+            raise web.HTTPNotFound()
+        if request.method not in ("GET", "HEAD"):
+            raise web.HTTPMethodNotAllowed(request.method, ["GET", "HEAD"])
+        response = web.StreamResponse(
+            headers={
+                **DEFAULT_STREAM_HEADERS,
+                "Content-Type": "audio/flac",
+                "contentFeatures.dlna.org": DLNA_CONTENT_FEATURES_REALTIME,
+            }
+        )
+        if request.method == "HEAD":
+            await response.prepare(request)
+            return response
+        # A second reader of a live segment would steal samples from the first.
+        if segment.requested:
+            raise web.HTTPConflict(reason="Live segment already requested")
+        if self._producer is None and segment is not self.first:
+            raise web.HTTPNotFound()
+        segment.requested = True
+        task = asyncio.current_task()
+        if task:
+            self._handlers.add(task)
+        completed = False
+        try:
+            response.enable_chunked_encoding()
+            await response.prepare(request)
+            self.player.logger.debug("DLNA gapless source: GET %r", segment.media.title)
+            if self._producer is None:
+                # The first GET is the point at which the source becomes live;
+                # a HEAD probe must not claim or start upstream playback.
+                if self.session.streamdetails is None:
+                    self.session.attach_streamdetails(self.details)
+                self._producer = asyncio.create_task(self._produce())
+            encoded = get_ffmpeg_stream(
+                audio_input=self._segment_pcm(segment),
+                input_format=copy(self.pcm),
+                output_format=copy(self.output),
+                filter_params=self.filter_params,
+                extra_input_args=output_pacing_args(PacingProfile.LOW_LATENCY),
+            )
+            async with aclosing(encoded):
+                async for chunk in encoded:
+                    await response.write(chunk)
+            await response.write_eof()
+            self.player.logger.debug("DLNA gapless source: EOF %r", segment.media.title)
+            completed = True
+            return response
+        finally:
+            segment.finished.set()
+            self._segments.pop(request.path, None)
+            if task:
+                self._handlers.discard(task)
+            if not completed:
+                self.close()

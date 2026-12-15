@@ -39,7 +39,10 @@ if TYPE_CHECKING:
 # The upstream reader is paced by StreamsController. Keep only a small bounded
 # amount of PCM in memory (normally 100 * 24 ms) during renderer handoffs.
 QUEUE_CHUNKS = 100
+# Only a small number of encoded chunks may be waiting for the renderer.
+ENCODED_QUEUE_CHUNKS = 8
 HANDOFF_TIMEOUT = 15
+NEXT_READY_TIMEOUT = 0.75
 
 
 @dataclass(slots=True)
@@ -50,6 +53,13 @@ class _Segment:
     queue: asyncio.Queue[bytes | None] = field(
         default_factory=lambda: asyncio.Queue(maxsize=QUEUE_CHUNKS)
     )
+    encoded_queue: asyncio.Queue[bytes | None] = field(
+        default_factory=lambda: asyncio.Queue(maxsize=ENCODED_QUEUE_CHUNKS)
+    )
+    encoder_task: asyncio.Task[None] | None = None
+    encoded_ready: asyncio.Event = field(default_factory=asyncio.Event)
+    encoding_failed: bool = False
+    successor: _Segment | None = None
     requested: bool = False
     finished: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -163,12 +173,19 @@ class GaplessAudioSource:
         self.closed = True
         self._remove_route()
         current = asyncio.current_task()
-        for task in [self._producer, self._stage_task, *self._handlers]:
+        segments = [self.first, *self._segments.values()]
+        for task in [
+            self._producer,
+            self._stage_task,
+            *self._handlers,
+            *(segment.encoder_task for segment in segments),
+        ]:
             if task is not None and task is not current and not task.done():
                 task.cancel()
-        for segment in [self.first, *self._segments.values()]:
-            while not segment.queue.empty():
-                segment.queue.get_nowait()
+        for segment in segments:
+            for queue in (segment.queue, segment.encoded_queue):
+                while not queue.empty():
+                    queue.get_nowait()
         self._segments.clear()
 
     def _new_segment(self, media: PlayerMedia) -> _Segment:
@@ -282,7 +299,9 @@ class GaplessAudioSource:
         tail = b""
         try:
             # One PCM generator/Spotify claim survives every downstream FLAC EOF.
-            source = self.mass.streams.get_stream(self.media, self.pcm, self.player.player_id)
+            source = self.mass.streams.get_stream(
+                self.media, self.pcm, self.session.player_id
+            )
             async with aclosing(source):
                 async for chunk in source:
                     if not self._active():
@@ -306,6 +325,10 @@ class GaplessAudioSource:
                             self.player.logger.exception("DLNA next URI preparation failed")
                             staged = False
                         if staged:
+                            # Match the successful paced test: the next encoder is
+                            # already running when the renderer requests its URI.
+                            segment.successor = successor
+                            self._start_encoder(successor)
                             await self._put(segment, None)
                             segment = successor
                         else:
@@ -352,6 +375,44 @@ class GaplessAudioSource:
                 return
             yield chunk
 
+    def _start_encoder(self, segment: _Segment) -> None:
+        """Start the one encoder for this segment, even before its HTTP GET."""
+        if segment.encoder_task is None:
+            segment.encoder_task = asyncio.create_task(self._encode(segment))
+
+    async def _encode(self, segment: _Segment) -> None:
+        started = time.monotonic()
+        try:
+            encoded = get_ffmpeg_stream(
+                audio_input=self._segment_pcm(segment),
+                input_format=copy(self.pcm),
+                output_format=copy(self.output),
+                filter_params=self.filter_params,
+                extra_input_args=output_pacing_args(PacingProfile.LOW_LATENCY),
+                extra_output_args=self._flac_tags(segment.media),
+            )
+            async with aclosing(encoded):
+                async for chunk in encoded:
+                    async with asyncio.timeout(HANDOFF_TIMEOUT):
+                        await segment.encoded_queue.put(chunk)
+                    if not segment.encoded_ready.is_set():
+                        segment.encoded_ready.set()
+                        self.player.logger.debug(
+                            "DLNA gapless source: encoder ready for %r after %.3fs",
+                            segment.media.title,
+                            time.monotonic() - started,
+                        )
+            async with asyncio.timeout(HANDOFF_TIMEOUT):
+                await segment.encoded_queue.put(None)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            segment.encoding_failed = True
+            self.player.logger.exception("DLNA FLAC encoder failed for %r", segment.media.title)
+            self.close()
+        finally:
+            segment.encoded_ready.set()
+
     async def _serve(self, request: web.Request) -> web.StreamResponse:
         segment = self._segments.get(request.path)
         if segment is None or not self._active():
@@ -392,18 +453,46 @@ class GaplessAudioSource:
                 if self.session.streamdetails is None:
                     self.session.attach_streamdetails(self.details)
                 self._producer = asyncio.create_task(self._produce())
-            encoded = get_ffmpeg_stream(
-                audio_input=self._segment_pcm(segment),
-                input_format=copy(self.pcm),
-                output_format=copy(self.output),
-                filter_params=self.filter_params,
-                extra_input_args=output_pacing_args(PacingProfile.LOW_LATENCY),
-                extra_output_args=self._flac_tags(segment.media),
-            )
-            async with aclosing(encoded):
-                async for chunk in encoded:
-                    await response.write(chunk)
+            started = time.monotonic()
+            self._start_encoder(segment)
+            sent = 0
+            max_gap = 0.0
+            last_write = started
+            while self._active():
+                chunk = await segment.encoded_queue.get()
+                if chunk is None:
+                    break
+                now = time.monotonic()
+                max_gap = max(max_gap, now - last_write)
+                if sent == 0:
+                    self.player.logger.debug(
+                        "DLNA gapless source: first bytes for %r after %.3fs",
+                        segment.media.title,
+                        now - started,
+                    )
+                await response.write(chunk)
+                sent += len(chunk)
+                last_write = now
+            if segment.encoding_failed or not self._active():
+                return response
+            if segment.successor is not None:
+                # The next GET normally follows EOF. Give its already-running
+                # encoder a short head start, but never block indefinitely.
+                try:
+                    async with asyncio.timeout(NEXT_READY_TIMEOUT):
+                        await segment.successor.encoded_ready.wait()
+                except TimeoutError:
+                    self.player.logger.debug("DLNA gapless source: next encoder still warming up")
             await response.write_eof()
+            elapsed = max(time.monotonic() - started, 0.001)
+            self.player.logger.debug(
+                "DLNA gapless source: sent %s bytes in %.2fs (%.0f kbit/s), "
+                "max interval %.3fs",
+                sent,
+                elapsed,
+                sent * 8 / elapsed / 1000,
+                max_gap,
+            )
             self.player.logger.debug("DLNA gapless source: EOF %r", segment.media.title)
             completed = True
             return response
@@ -414,8 +503,11 @@ class GaplessAudioSource:
             return response
         finally:
             segment.finished.set()
-            self._segments.pop(request.path, None)
             if task:
                 self._handlers.discard(task)
             if not completed:
+                # Close before removing the failed segment, so its encoder task
+                # is included in session cancellation.
                 self.close()
+            else:
+                self._segments.pop(request.path, None)

@@ -1,7 +1,7 @@
 # Only an official, unmodified MA 2.11 RC10 server; no core overlay.
 FROM ghcr.io/music-assistant/server:2.11.0rc10
 
-ARG COVELA_VERSION=2.11.0rc10-frontier.modules.1
+ARG COVELA_VERSION=2.11.0rc10-frontier.modules.2
 LABEL io.hass.version="${COVELA_VERSION}" \
       io.hass.name="Music Assistant Frontier Modules DEV" \
       io.hass.description="Separate MA 2.11 community-provider test instance" \
@@ -9,6 +9,7 @@ LABEL io.hass.version="${COVELA_VERSION}" \
 
 ENV PYTHONDEVMODE=1
 COPY frontier_silicon/ /opt/covela-providers/frontier_silicon/
+COPY frontier_block_profile/ /opt/covela-providers/frontier_block_profile/
 COPY tests/ /tmp/covela-tests/
 RUN /app/venv/bin/python -c "import json; d=json.load(open('/app/build_info.json')); assert d['version']=='2.11.0rc10',d; assert d['revision'].startswith('a029e61'),d" && \
     PYTHONPATH=/opt/covela-providers /app/venv/bin/python -m unittest discover -s /tmp/covela-tests -v && \

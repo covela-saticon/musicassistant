@@ -1,5 +1,5 @@
 name: Music Assistant Frontier Modules DEV
-version: "2.11.0rc10-frontier.modules.1"
+version: "2.11.0rc10-frontier.modules.2"
 slug: music_assistant_frontier_modules_dev
 description: Separate official MA 2.11 RC10 instance with an external Frontier provider.
 url: https://github.com/covela-saticon/musicassistant/tree/covela-frontier-modules-dev

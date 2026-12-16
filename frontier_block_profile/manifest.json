@@ -1,0 +1,15 @@
+{
+  "type": "player",
+  "domain": "frontier_block_profile",
+  "name": "Frontier Block Audio Profile",
+  "description": "Apply official MA playback settings to verified idle Block receivers. No playback engine changes.",
+  "stage": "experimental",
+  "codeowners": [
+    "@covela-saticon"
+  ],
+  "requirements": [],
+  "depends_on": "frontier_silicon",
+  "multi_instance": false,
+  "builtin": false,
+  "icon": "tune"
+}

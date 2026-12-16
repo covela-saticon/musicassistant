@@ -1,0 +1,19 @@
+{
+  "manifest": {
+    "description": "Apply official DLNA settings manually to confirmed Block devices."
+  },
+  "config_entries": {
+    "apply_block_profile": {
+      "label": "Apply complete Block profile"
+    },
+    "apply_block_flac": {
+      "label": "FLAC 24-bit / 44.1 and 48 kHz"
+    },
+    "apply_block_radio_mp3": {
+      "label": "Radio as MP3"
+    },
+    "apply_block_pause_stop": {
+      "label": "Pause as stop"
+    }
+  }
+}

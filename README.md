@@ -1,48 +1,24 @@
-Music Assistant
-==================================
+# Frontier Silicon – independent Music Assistant community provider
 
-**Music Assistant Server**
+Work-in-progress prototype targeting unmodified Music Assistant **2.11.0rc10** (a029e61).
+No changes to MA core, no runtime monkey-patching, no replaced server image.
+This branch is a temporary stand-alone project layout; move it to its own public repository
+before submitting to the Community Catalog.
 
-Music Assistant is a free, opensource Media library manager that connects to your streaming services and a wide range of connected speakers. The server is the beating heart, the core of Music Assistant and must run on an always-on device like a Raspberry Pi, a NAS or an Intel NUC or alike.
+## First milestone
 
-**Documentation and support**
+- Discover supported Frontier Silicon receivers through the official DLNA provider.
+- Attach an independent native control protocol via MA's 2.11 device matching.
+- Read/verify FSAPI power state and switch each device individually.
+- One provider-wide switch. DLNA remains the audio transport.
+- No new global group, streaming, Spotify or queue hooks in this milestone.
+- Offline/unconfirmed devices are not reported as physically off. Initial detection requires a
+  reachable renderer already known by DLNA; standby-only discovery and changed IPs need testing.
 
-Documentation https://music-assistant.io
+Development only: use a checkout of this branch as the directory passed to the official
+MA server's `--dev-providers-dir` option in development mode. Enable DLNA first, then
+Frontier Silicon. Do not start a second MA server on the same host ports.
+The 2.10.16 stable server does not have this loader. Do not modify the stable HA app.
 
-Beta Documentation https://beta.music-assistant.io
-
-For issues, please go to [the issue tracker](https://github.com/music-assistant/support/issues).
-
-For feature requests, please see [feature requests](https://github.com/music-assistant/support/discussions/categories/feature-requests-and-ideas).
-
-____________
-
-
-## Running the server
-
-Music Assistant can be operated as a complete standalone product but it is actually tailored to use side by side with Home Assistant, it is meant with automation in mind, hence our recommended installation method is to run the server as a Home Assistant app.
-
-
-### Supported installation methods
-
-The only officially supported ways to run the Music Assistant server are:
-
-- **Home Assistant app** (recommended) — see https://music-assistant.io/installation/
-- **Docker container** — `ghcr.io/music-assistant/server`
-
-Both bundle every system dependency the server needs. Although Music Assistant's main code is Python, it depends on external/OS components — a recent **ffmpeg (6.1+)** with a specific codec set, native libraries (e.g. jemalloc and CIFS/NFS client libraries) and a few bundled binaries — which a plain PyPI/`pip` install can't provide. The server is therefore **not published to PyPI**; run it via the app or container above.
-
-[repository-badge]: https://img.shields.io/badge/Add%20repository%20to%20my-Home%20Assistant-41BDF5?logo=home-assistant&style=for-the-badge
-[repository-url]: https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fmusic-assistant%2Fhome-assistant-addon
-
-### Running from source (development)
-
-For local development you provide the system dependencies yourself — **Python 3.14+** and **ffmpeg 6.1+** are required.
-
-- `scripts/setup.sh` — create the virtualenv and install dependencies and pre-commit hooks
-- `python -m music_assistant --log-level debug` — run the server locally (listens on http://localhost:8095)
-- `pytest` runs the tests; `pre-commit run --all-files` runs the linters
-
----
-
-[![A project from the Open Home Foundation](https://www.openhomefoundation.org/badges/ohf-project.png)](https://www.openhomefoundation.org/)
+See [PORTING.md](PORTING.md) for what still needs porting. No Marketplace admission
+or successful real-server test is claimed.

@@ -1,0 +1,15 @@
+{
+  "type": "player",
+  "domain": "frontier_silicon",
+  "name": "Frontier Silicon",
+  "description": "Native standby control for Frontier Silicon radios and audio systems with DLNA playback.",
+  "stage": "experimental",
+  "codeowners": [
+    "@covela-saticon"
+  ],
+  "requirements": [],
+  "depends_on": "dlna",
+  "multi_instance": false,
+  "builtin": false,
+  "icon": "radio"
+}

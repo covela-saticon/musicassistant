@@ -35,3 +35,7 @@ replacement may migrate Universal Player identity, group membership and queue
 configuration. Automatic rollback of that data migration is not implemented
 by this provider. Do not deploy to Stable until discovery, identity migration,
 group behavior and power control have been verified with real devices.
+
+## Shared audio preferences
+
+The provider also supplies automatic output codec, radio MP3 and dynamic 24-bit FLAC settings to the validated DLNA renderers. Homogeneous Universal Groups receive the same provider profile automatically. Mixed groups retain the existing group/global policy. An incompatible device must not join an already running provider-managed session; stop the group first. Existing per-player settings remain stored for rollback; the provider's shared settings take precedence while linked.

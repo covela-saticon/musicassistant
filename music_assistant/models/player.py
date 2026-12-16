@@ -1234,6 +1234,10 @@ class Player(ABC):
         """
         return None
 
+    def get_group_output_config_override(self, key: str) -> ConfigValueType:
+        """Return a shared output preference for group playback, if supported."""
+        return None
+
     def get_setup_value(self, key: str, default: ConfigValueType = None) -> ConfigValueType:
         """
         Return a value collected by this player's setup flow (from setup_data).
@@ -1519,7 +1523,7 @@ class Player(ABC):
         if (declared := self.supported_sample_rates) is not None:
             return declared
         config_rates: list[tuple[int, int]] = []
-        if conf := self.config.get_value(CONF_SAMPLE_RATES):
+        if conf := self.get_config_value(CONF_SAMPLE_RATES):
             conf = cast("list[str]", conf)
             for item in conf:
                 # tolerate legacy/malformed entries: anything that does not parse as

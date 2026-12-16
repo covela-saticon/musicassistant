@@ -8,7 +8,18 @@ from typing import TYPE_CHECKING
 from music_assistant_models.enums import PlayerFeature
 from music_assistant_models.errors import PlayerCommandFailed
 
-from music_assistant.constants import CONF_HTTP_PROFILE
+from music_assistant.constants import (
+    CONF_HTTP_PROFILE,
+    CONF_PREFERRED_OUTPUT_PROTOCOL,
+    CONF_SAMPLE_RATES,
+)
+from music_assistant.controllers.streams.output_policy import (
+    CONF_AUTO_OUTPUT_CODEC,
+    CONF_FORCE_FLAC_24,
+    CONF_RADIO_OUTPUT_CODEC,
+    OUTPUT_AUTO_AAC,
+    OUTPUT_PLAYER_DEFAULT,
+)
 from music_assistant.models.protocol_backed_player import ProtocolBackedPlayer
 from music_assistant.providers.dlna.constants import (
     CONF_COMBINE_ARTIST_TITLE,
@@ -21,6 +32,7 @@ from music_assistant.providers.dlna.player import DLNAPlayer
 from .constants import (
     CONF_FORCE_CONTENT_LENGTH,
     CONF_NATIVE_POWER,
+    CONF_RADIO_MP3,
     CONF_REPLACE_PAUSE_WITH_STOP,
 )
 
@@ -113,6 +125,18 @@ class FrontierSiliconPlayer(ProtocolBackedPlayer):
             or protocol_player.provider.domain != "dlna"
         ):
             return None
+        if key == CONF_AUTO_OUTPUT_CODEC:
+            return self.provider.get_config_value(CONF_AUTO_OUTPUT_CODEC, OUTPUT_AUTO_AAC)
+        if key == CONF_RADIO_OUTPUT_CODEC:
+            return (
+                "mp3"
+                if self.provider.get_config_value(CONF_RADIO_MP3, True)
+                else OUTPUT_PLAYER_DEFAULT
+            )
+        if key == CONF_FORCE_FLAC_24:
+            return self.provider.get_config_value(CONF_FORCE_FLAC_24, True)
+        if key == CONF_SAMPLE_RATES and self.provider.get_config_value(CONF_FORCE_FLAC_24, True):
+            return ["44100||24", "48000||24"]
         if key == CONF_HTTP_PROFILE:
             return (
                 "forced_content_length"
@@ -129,6 +153,21 @@ class FrontierSiliconPlayer(ProtocolBackedPlayer):
         ):
             return self.provider.get_config_value(key, True)
         return None
+
+    def get_group_output_config_override(self, key: str) -> ConfigValueType:
+        """Advertise the same audio preferences when the group will use our DLNA endpoint."""
+        if not (renderer := self._renderer()) or renderer.protocol_parent_id != self.player_id:
+            return None
+        preferred = self.mass.config.get_raw_player_config_value(
+            self.player_id, CONF_PREFERRED_OUTPUT_PROTOCOL
+        )
+        if preferred not in (None, "auto", self._renderer_id):
+            return None
+        # A group can select a currently grouped alternate protocol ahead of the default.
+        # Avoid applying a hardware profile to such an ambiguous route.
+        if any(link.output_protocol_id != self._renderer_id for link in self.linked_output_protocols):
+            return None
+        return self.get_protocol_config_override(renderer, key)
 
     def _backing_protocol_player_ids(self) -> list[str]:
         return [self._renderer_id]

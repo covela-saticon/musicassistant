@@ -98,8 +98,8 @@ removed.
 
 1. Recognize VR-120 and Block C while on and in network standby, no duplicate
    visible device; verify existing identity/group/queue settings migration.
-2. All six shared options (native power, combined title, source / group
-   handoff, forced length, pause/stop) are centrally configurable. Other
+2. All nine shared options (native power, combined title, source / group
+   handoff, forced length, pause/stop, automatic codec, 24-bit FLAC and radio MP3) are centrally configurable. Other
    renderers and legacy stored settings must be unaffected.
 3. Local FLAC 44.1 and 48 kHz (16- and 24-bit input), Tidal, Spotify Connect
    and radio: confirm negotiated codec, bit depth, metadata, cover and audible
@@ -114,3 +114,7 @@ removed.
 7. Do not promote to Stable or remove legacy settings until DEV and hardware
    regression tests pass. Back up DEV before testing the existing core
    Universal Player identity migration.
+
+## Audio-policy migration
+
+Provider overrides are resolved without modifying stored per-player configuration. Only validated Block firmware receives the full profile; other discovered Frontier renderers receive native power only. For homogeneous groups the shared policy is captured at session start; mixed groups retain their previous policy. Existing queue, session and codec-boundary restart protections are preserved. The next development build is a migration candidate, not confirmation of audible gapless behavior or the native Spotify display layout.

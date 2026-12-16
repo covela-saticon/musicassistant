@@ -23,6 +23,23 @@
     "replace_pause_with_stop": {
       "label": "Replace pause with stop",
       "description": "Stop playback and release the queue and streaming session on pause."
+    },
+    "automatic_output_codec": {
+      "label": "Automatic output codec",
+      "description": "Choose the output codec according to the original music source.",
+      "options": {
+        "auto_aac": "Automatic (AAC, MP3, FLAC)",
+        "auto_mp3": "Automatic (MP3, FLAC)",
+        "player_default": "Use player default"
+      }
+    },
+    "force_flac_24": {
+      "label": "Dynamic 24-bit FLAC",
+      "description": "Use compatible 44.1/48 kHz and 24-bit FLAC on validated Block devices."
+    },
+    "radio_mp3": {
+      "label": "Play radio as MP3",
+      "description": "Use MP3 output for radio only, without reducing music quality."
     }
   },
   "manifest": {

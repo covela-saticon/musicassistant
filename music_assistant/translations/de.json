@@ -3493,5 +3493,14 @@
   "provider.frontier_silicon.config_entries.native_power.label": "Native Ein- und Ausschaltung",
   "provider.frontier_silicon.config_entries.replace_pause_with_stop.description": "Bei Pause die Wiedergabe beenden und die Warteschlangen- und Stream-Sitzung freigeben.",
   "provider.frontier_silicon.config_entries.replace_pause_with_stop.label": "Pause durch Stopp ersetzen",
-  "provider.frontier_silicon.manifest.description": "Native Steuerung von Frontier-Silicon-Radios und Audiosystemen mit DLNA-Wiedergabe."
+  "provider.frontier_silicon.manifest.description": "Native Steuerung von Frontier-Silicon-Radios und Audiosystemen mit DLNA-Wiedergabe.",
+  "provider.frontier_silicon.config_entries.automatic_output_codec.label": "Automatisches Ausgabeformat",
+  "provider.frontier_silicon.config_entries.automatic_output_codec.description": "Wählt das Ausgabeformat passend zur ursprünglichen Musikquelle.",
+  "provider.frontier_silicon.config_entries.automatic_output_codec.options.auto_aac": "Automatisch (AAC, MP3, FLAC)",
+  "provider.frontier_silicon.config_entries.automatic_output_codec.options.auto_mp3": "Automatisch (MP3, FLAC)",
+  "provider.frontier_silicon.config_entries.automatic_output_codec.options.player_default": "Player-Standard verwenden",
+  "provider.frontier_silicon.config_entries.force_flac_24.label": "Dynamische 24-Bit-FLAC-Ausgabe",
+  "provider.frontier_silicon.config_entries.force_flac_24.description": "Verwendet bei getesteten Block-Geräten FLAC mit 44,1/48 kHz und 24 Bit.",
+  "provider.frontier_silicon.config_entries.radio_mp3.label": "Radio als MP3 ausgeben",
+  "provider.frontier_silicon.config_entries.radio_mp3.description": "Nur Radio wird als MP3 ausgegeben; Musik behält ihre Qualität."
 }

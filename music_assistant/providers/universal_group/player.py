@@ -41,7 +41,10 @@ from music_assistant.constants import (
 )
 from music_assistant.controllers.players.constants import PlayerLockPurpose
 from music_assistant.controllers.streams.audio_processing import get_media_session_id
-from music_assistant.controllers.streams.output_policy import get_output_policy, get_source_format
+from music_assistant.controllers.streams.output_policy import (
+    get_group_output_policy,
+    get_source_format,
+)
 from music_assistant.helpers.audio import get_mime_type
 from music_assistant.helpers.playback_metadata import resolve_playback_metadata
 from music_assistant.helpers.util import TaskManager
@@ -54,6 +57,7 @@ from .constants import (
     EXTRA_FEATURES_FROM_MEMBERS,
     IDLE_GRACE_SECONDS,
     UGP_OUTPUT_AAC,
+    UGP_OUTPUT_FLAC_44100_16,
     UGP_OUTPUT_FLAC_DYNAMIC_24,
     UGP_OUTPUT_MP3,
     resolve_ugp_output_format,
@@ -91,6 +95,7 @@ class UniversalGroupPlayer(Player):
         self._stream_token = ""
         self._active_output_format: tuple[AudioFormat, str] | None = None
         self._source_based_session = False
+        self._managed_output_session = False
         # the default name, not the custom one: display_name already prefers the
         # custom name, while update_state persists this one as the default name
         self._attr_name = (
@@ -235,7 +240,8 @@ class UniversalGroupPlayer(Player):
     @property
     def supported_sample_rates(self) -> list[tuple[int, int]] | None:
         """Return the (sample_rate, bit_depth) pair the UGP serves to its members."""
-        if self._dynamic_output or get_output_policy(self.mass, ContentType.FLAC).automatic:
+        policy = get_group_output_policy(self.mass, self._power_member_ids(), ContentType.FLAC)
+        if self._dynamic_output or policy.automatic or policy.flac_24 is True:
             return [(44100, 24), (48000, 24)]
         # UGP delivers the same encoded stream to every member, so its only natively
         # supported rate is whatever the configured output format produces. Returning a
@@ -430,22 +436,31 @@ class UniversalGroupPlayer(Player):
         # queue has already loaded. A fixed radio override never affects music tracks.
         output_option = cast("str", self.config.get_value(CONF_UGP_OUTPUT_FORMAT, UGP_OUTPUT_MP3))
         configured_format, _ = resolve_ugp_output_format(output_option)
-        policy = get_output_policy(self.mass, configured_format.content_type)
+        policy = get_group_output_policy(
+            self.mass, self._power_member_ids(), configured_format.content_type
+        )
         source_based = policy.uses_source(media.media_type)
         source_format = get_source_format(self.mass, media) if source_based else None
         codec = policy.select(media.media_type, source_format)
         force_radio_mp3 = media.media_type == MediaType.RADIO and policy.radio_mode == "mp3"
-        self._source_based_session = source_based
-        if source_based:
+        automatic_flac = policy.uses_24bit_flac(media.media_type, codec)
+        self._source_based_session = source_based or automatic_flac
+        self._managed_output_session = policy.flac_24 is not None
+        if automatic_flac:
+            output_option = UGP_OUTPUT_FLAC_DYNAMIC_24
+        elif source_based:
             output_option = {
-                ContentType.FLAC: UGP_OUTPUT_FLAC_DYNAMIC_24,
+                ContentType.FLAC: (
+                    output_option if configured_format.content_type == ContentType.FLAC
+                    else UGP_OUTPUT_FLAC_44100_16
+                ),
                 ContentType.MP3: UGP_OUTPUT_MP3,
                 ContentType.AAC: UGP_OUTPUT_AAC,
             }.get(codec, output_option)
         elif force_radio_mp3:
             output_option = UGP_OUTPUT_MP3
         sample_rate = 44100
-        if (self._dynamic_output or source_based) and not force_radio_mp3:
+        if (self._dynamic_output or source_based or automatic_flac) and not force_radio_mp3:
             start_item = (
                 self.mass.player_queues.get_item(media.source_id, media.queue_item_id)
                 if media.source_id and media.queue_item_id
@@ -457,6 +472,7 @@ class UniversalGroupPlayer(Player):
                 start_streamdetails=start_item.streamdetails if start_item else None,
                 crossfade_enabled=bool(queue and queue.crossfade_enabled),
                 fallback_sample_rate=44100,
+                automatic_flac=policy.flac_24 is True and automatic_flac,
             )
             sample_rate = selected.sample_rate
         if self._dynamic_session or force_radio_mp3:
@@ -467,7 +483,7 @@ class UniversalGroupPlayer(Player):
         if source_based and output_format.content_type in (ContentType.MP3, ContentType.AAC):
             output_format = replace(output_format, sample_rate=sample_rate)
         self._active_output_format = (output_format, fmt_str)
-        if source_based or force_radio_mp3 or self._dynamic_output:
+        if source_based or force_radio_mp3 or self._dynamic_output or automatic_flac:
             self.logger.info(
                 "Universal group output: %s %s Hz / %s-bit (media=%s, source=%s, auto=%s)",
                 fmt_str.upper(),
@@ -489,7 +505,7 @@ class UniversalGroupPlayer(Player):
             media,
             pivot_format,
             self.player_id,
-            output_policy=policy if source_based else None,
+            output_policy=policy if source_based or automatic_flac else None,
             output_codec=output_format.content_type,
         )
         self.stream = UGPStream(
@@ -560,6 +576,16 @@ class UniversalGroupPlayer(Player):
                 )
             child_player = self.mass.players.get_player(player_id, True)
             assert child_player  # for type checking
+            if self.stream and not self.stream.done and self._managed_output_session:
+                policy = get_group_output_policy(
+                    self.mass,
+                    [*self._attr_group_members, player_id],
+                    self._session_output_format()[0].content_type,
+                )
+                if policy.flac_24 is None:
+                    raise PlayerCommandFailed(
+                        "Stop the group before adding a device with different output preferences."
+                    )
             if child_player.synced_to:
                 # This is player is part of a syncgroup - ungroup it first
                 await child_player.ungroup()

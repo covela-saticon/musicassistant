@@ -5,9 +5,16 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from music_assistant_models.config_entries import ConfigEntry
+from music_assistant_models.config_entries import ConfigEntry, ConfigValueOption
 from music_assistant_models.enums import ConfigEntryType, EventType, PlaybackState
 
+from music_assistant.controllers.streams.output_policy import (
+    CONF_AUTO_OUTPUT_CODEC,
+    CONF_FORCE_FLAC_24,
+    OUTPUT_AUTO_AAC,
+    OUTPUT_AUTO_MP3,
+    OUTPUT_PLAYER_DEFAULT,
+)
 from music_assistant.models.player_provider import PlayerProvider
 from music_assistant.providers.dlna.constants import (
     CONF_COMBINE_ARTIST_TITLE,
@@ -19,6 +26,7 @@ from music_assistant.providers.dlna.player import DLNAPlayer
 from .constants import (
     CONF_FORCE_CONTENT_LENGTH,
     CONF_NATIVE_POWER,
+    CONF_RADIO_MP3,
     CONF_REPLACE_PAUSE_WITH_STOP,
 )
 from .player import FrontierSiliconPlayer, frontier_player_id
@@ -88,6 +96,32 @@ class FrontierSiliconProvider(PlayerProvider):
                 type=ConfigEntryType.BOOLEAN,
                 label="Forced content length",
                 description="Use the compatible HTTP profile for validated Block devices.",
+                default_value=True,
+            ),
+            ConfigEntry(
+                key=CONF_AUTO_OUTPUT_CODEC,
+                type=ConfigEntryType.STRING,
+                label="Automatic output codec",
+                description="Choose the output codec according to the original music source.",
+                default_value=OUTPUT_AUTO_AAC,
+                options=[
+                    ConfigValueOption(OUTPUT_AUTO_AAC),
+                    ConfigValueOption(OUTPUT_AUTO_MP3),
+                    ConfigValueOption(OUTPUT_PLAYER_DEFAULT),
+                ],
+            ),
+            ConfigEntry(
+                key=CONF_FORCE_FLAC_24,
+                type=ConfigEntryType.BOOLEAN,
+                label="Dynamic 24-bit FLAC",
+                description="Use compatible 44.1/48 kHz and 24-bit FLAC on validated Block devices.",
+                default_value=True,
+            ),
+            ConfigEntry(
+                key=CONF_RADIO_MP3,
+                type=ConfigEntryType.BOOLEAN,
+                label="Play radio as MP3",
+                description="Use MP3 output for radio only, without reducing music quality.",
                 default_value=True,
             ),
             ConfigEntry(

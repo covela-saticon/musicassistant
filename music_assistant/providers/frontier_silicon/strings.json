@@ -1,0 +1,11 @@
+{
+  "config_entries": {
+    "native_power": {
+      "label": "Native power control",
+      "description": "Use the actual device standby state and switch power via FSAPI."
+    }
+  },
+  "manifest": {
+    "description": "Native controls for Frontier Silicon radios and audio systems using DLNA playback."
+  }
+}

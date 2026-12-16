@@ -63,6 +63,7 @@ class _Segment:
     url: str
     media: PlayerMedia
     item_id: str
+    source_track_uri: str | None = None
     queue: asyncio.Queue[bytes | None] = field(
         default_factory=lambda: asyncio.Queue(maxsize=QUEUE_CHUNKS)
     )
@@ -116,19 +117,19 @@ class GaplessAudioSource:
         self._remove_route = self.mass.streams.register_dynamic_route(
             f"{self._prefix}*", self._serve
         )
-        initial = resolve_playback_metadata(self.mass, media)
-        metadata = session.stream_metadata if session else None
-        if metadata is None and session is not None:
-            provider = self.mass.get_provider(session.provider_instance_id)
-            if isinstance(provider, PluginProvider):
-                metadata = provider.get_cached_audio_source_metadata(session.source_id)
+        metadata = self._source_metadata()
+        initial = (
+            self._source_media(metadata)
+            if metadata is not None and metadata.title
+            else resolve_playback_metadata(self.mass, media)
+        )
         self.first = self._new_segment(
             replace(
                 initial,
-                stream_duration=self._remaining_duration(metadata),
                 queue_item_id=(media.custom_data or {}).get("ugp_queue_item_id")
                 if group is not None and session is None else initial.queue_item_id,
-            )
+            ),
+            metadata.uri if metadata is not None and metadata.title else None,
         )
         if group is not None:
             self._group_positions[self.first.url] = 0
@@ -300,10 +301,14 @@ class GaplessAudioSource:
                     queue.get_nowait()
         self._segments.clear()
 
-    def _new_segment(self, media: PlayerMedia) -> _Segment:
+    def _new_segment(
+        self, media: PlayerMedia, source_track_uri: str | None = None
+    ) -> _Segment:
         item_id = uuid4().hex
         path = f"{self._prefix}{item_id}.flac"
-        segment = _Segment(f"{self.mass.streams.base_url}{path}", media, item_id)
+        segment = _Segment(
+            f"{self.mass.streams.base_url}{path}", media, item_id, source_track_uri
+        )
         self._segments[path] = segment
         return segment
 
@@ -340,7 +345,27 @@ class GaplessAudioSource:
             and self.mass.players.get_audio_source_session(self.session.player_id) is self.session
         )
 
-    def _metadata(self) -> PlayerMedia:
+    def _source_metadata(self) -> StreamMetadata | None:
+        if self.session is None:
+            return None
+        if self.session.stream_metadata is not None:
+            return self.session.stream_metadata
+        provider = self.mass.get_provider(self.session.provider_instance_id)
+        if isinstance(provider, PluginProvider):
+            return provider.get_cached_audio_source_metadata(self.session.source_id)
+        return None
+
+    def _source_media(self, metadata: StreamMetadata) -> PlayerMedia:
+        return replace(
+            self.media,
+            title=metadata.title,
+            artist=metadata.artist,
+            album=metadata.album,
+            image_url=metadata.image_url,
+            stream_duration=self._remaining_duration(metadata),
+        )
+
+    def _metadata(self) -> tuple[PlayerMedia, str | None] | None:
         if self.group is not None and self.session is None:
             current = self.group.state.current_media
             if (
@@ -355,9 +380,9 @@ class GaplessAudioSource:
                 # stream when its displayed metadata disagrees with that snapshot.
                 if current.queue_item_id == self._last_group_item_id:
                     self._group_initial_item_seen = True
-                    return self._last_group_media
+                    return self._last_group_media, None
                 if not self._group_initial_item_seen:
-                    return self._last_group_media
+                    return self._last_group_media, None
                 self._last_group_item_id = current.queue_item_id
                 remaining = (
                     max(0, int(current.duration - (current.elapsed_time or 0)))
@@ -372,39 +397,53 @@ class GaplessAudioSource:
                     queue_item_id=current.queue_item_id,
                     stream_duration=remaining or None,
                 )
-            return self._last_group_media
-        metadata = self.session.stream_metadata if self.session else None
+            return self._last_group_media, None
+        metadata = self._source_metadata()
         if metadata is None or not metadata.title:
-            return self.first.media
-        return replace(
-            self.media,
-            title=metadata.title,
-            artist=metadata.artist,
-            album=metadata.album,
-            image_url=metadata.image_url,
-            stream_duration=self._remaining_duration(metadata),
-        )
+            return None
+        return self._source_media(metadata), metadata.uri
 
     @staticmethod
     def _remaining_duration(metadata: StreamMetadata | None) -> int | None:
         """Return the known remaining track duration when the source reports it."""
         if metadata is None or not metadata.duration:
             return None
-        remaining = metadata.duration - max(0, metadata.elapsed_time or 0)
+        remaining = int(metadata.duration - max(0, metadata.elapsed_time or 0))
         return remaining if remaining > 0 else None
 
-    @staticmethod
-    def _flac_tags(media: PlayerMedia) -> list[str]:
-        """Pass display metadata into the FLAC Vorbis comment block."""
+    def _flac_tags(self, media: PlayerMedia) -> list[str]:
+        """Pass the same display metadata as DIDL into the FLAC comment block."""
         args: list[str] = []
-        for key in ("title", "artist", "album"):
-            if value := getattr(media, key):
+        combine = self.player.get_config_value(CONF_COMBINE_ARTIST_TITLE, False)
+        for key, value in (
+            ("title", display_title(media, combine)),
+            ("artist", media.artist),
+            ("album", media.album),
+        ):
+            if value:
                 args.extend(("-metadata", f"{key}={value.replace(chr(0), '')}"))
         return args
 
     @staticmethod
     def _identity(media: PlayerMedia) -> tuple[str | None, str | None, str | None]:
         return media.title, media.artist, media.album
+
+    def _track_changed(
+        self, segment: _Segment, metadata: PlayerMedia, source_track_uri: str | None
+    ) -> bool:
+        if self.group is not None and self.session is None:
+            return (
+                metadata.queue_item_id is not None
+                and metadata.queue_item_id != segment.media.queue_item_id
+            )
+        # Spotify can play different tracks with identical display fields. Conversely,
+        # a correction to those fields must not cut an already playing track.
+        if segment.source_track_uri:
+            return bool(source_track_uri and source_track_uri != segment.source_track_uri)
+        changed = self._identity(metadata) != self._identity(segment.media)
+        if not changed and source_track_uri:
+            segment.source_track_uri = source_track_uri
+        return changed
 
     async def _stage_next(self, current: _Segment, next_segment: _Segment) -> bool:
         await self.ready.wait()
@@ -510,22 +549,18 @@ class GaplessAudioSource:
                         and now - last_check >= 0.25
                     ):
                         last_check = now
-                        metadata = self._metadata()
+                        snapshot = self._metadata()
                         group_ready = self.group is None or (
                             segment.first_write_at is not None
                             and now - segment.first_write_at >= GROUP_MIN_SEGMENT_SECONDS
                         )
-                        changed = self._identity(metadata) != self._identity(segment.media)
-                        if self.group is not None and self.session is None:
-                            changed = (
-                                metadata.queue_item_id is not None
-                                and metadata.queue_item_id != segment.media.queue_item_id
-                            )
-                        if group_ready and changed:
-                            successor = self._new_segment(metadata)
-                            self._stage_task = asyncio.create_task(
-                                self._stage_next(segment, successor)
-                            )
+                        if group_ready and snapshot is not None:
+                            metadata, source_track_uri = snapshot
+                            if self._track_changed(segment, metadata, source_track_uri):
+                                successor = self._new_segment(metadata, source_track_uri)
+                                self._stage_task = asyncio.create_task(
+                                    self._stage_next(segment, successor)
+                                )
                     await self._put(segment, chunk)
                     frames += len(chunk) // frame_bytes
                 if self._stage_task and not self._stage_task.done():

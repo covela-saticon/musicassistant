@@ -1059,6 +1059,7 @@ def _queue_entries(entries: list[SoloistQueueEntry]) -> list[BackendQueueEntry]:
                 uri=entry.item.uri,
                 source=QueueEntrySource(entry.source),
                 name=_identity_title(entry.item.decorations or {}),
+                metadata=_entity_metadata(entry.item),
             )
         )
     return result

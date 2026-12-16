@@ -110,6 +110,7 @@ class BackendQueueEntry:
     uri: str
     source: QueueEntrySource
     name: str | None = None
+    metadata: BackendTrackMetadata | None = None
 
 
 @dataclass(slots=True)

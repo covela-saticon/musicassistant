@@ -33,6 +33,7 @@ from music_assistant.models.plugin import PluginProvider
 from .constants import (
     CONF_COMBINE_ARTIST_TITLE,
     CONF_EXPERIMENTAL_GAPLESS_GROUP,
+    CONF_EXPERIMENTAL_GAPLESS_PRECUE,
     CONF_EXPERIMENTAL_GAPLESS_SOURCE,
 )
 
@@ -56,6 +57,7 @@ ENCODED_QUEUE_CHUNKS = 8
 HANDOFF_TIMEOUT = 15
 NEXT_READY_TIMEOUT = 0.75
 GROUP_MIN_SEGMENT_SECONDS = 5
+PRECUE_LEAD_SECONDS = 3
 
 
 @dataclass(slots=True)
@@ -64,6 +66,10 @@ class _Segment:
     media: PlayerMedia
     item_id: str
     source_track_uri: str | None = None
+    precued: bool = False
+    precue_attempted: bool = False
+    confirmed: asyncio.Event = field(default_factory=asyncio.Event)
+    discarded: bool = False
     queue: asyncio.Queue[bytes | None] = field(
         default_factory=lambda: asyncio.Queue(maxsize=QUEUE_CHUNKS)
     )
@@ -137,7 +143,9 @@ class GaplessAudioSource:
         self._last_group_item_id = (media.custom_data or {}).get("ugp_queue_item_id")
         self._group_initial_item_seen = False
         self._staging_failed = False
-        self._observed_metadata: tuple[str, str | None, str | None, str | None] | None = None
+        self._observed_metadata: tuple[
+            str, str | None, str | None, str | None, str | None
+        ] | None = None
 
     @classmethod
     async def create(
@@ -296,36 +304,54 @@ class GaplessAudioSource:
             if task is not None and task is not current and not task.done():
                 task.cancel()
         for segment in segments:
+            segment.confirmed.set()
             for queue in (segment.queue, segment.encoded_queue):
                 while not queue.empty():
                     queue.get_nowait()
         self._segments.clear()
 
     def _new_segment(
-        self, media: PlayerMedia, source_track_uri: str | None = None
+        self,
+        media: PlayerMedia,
+        source_track_uri: str | None = None,
+        *,
+        precued: bool = False,
     ) -> _Segment:
         item_id = uuid4().hex
         path = f"{self._prefix}{item_id}.flac"
         segment = _Segment(
-            f"{self.mass.streams.base_url}{path}", media, item_id, source_track_uri
+            f"{self.mass.streams.base_url}{path}",
+            media,
+            item_id,
+            source_track_uri,
+            precued=precued,
         )
+        if not precued:
+            segment.confirmed.set()
         self._segments[path] = segment
         return segment
 
     def observe_renderer(
-        self, uri: str, title: str | None, artist: str | None, album: str | None
+        self,
+        uri: str,
+        title: str | None,
+        artist: str | None,
+        album: str | None,
+        image_url: str | None = None,
     ) -> None:
         """Log metadata actually reported by the renderer during the experiment."""
         if not uri.startswith(f"{self.mass.streams.base_url}{self._prefix}"):
             return
-        observed = (uri, title, artist, album)
+        observed = (uri, title, artist, album, image_url)
         if observed != self._observed_metadata:
             self._observed_metadata = observed
             self.player.logger.debug(
-                "DLNA gapless renderer metadata: title=%r, artist=%r, album=%r",
+                "DLNA gapless renderer metadata: uri=%s title=%r, artist=%r, album=%r, cover=%s",
+                uri,
                 title,
                 artist,
                 album,
+                bool(image_url),
             )
 
     def _active(self) -> bool:
@@ -445,6 +471,63 @@ class GaplessAudioSource:
             segment.source_track_uri = source_track_uri
         return changed
 
+    def _precue_metadata(self, segment: _Segment) -> StreamMetadata | None:
+        """Get the next known Spotify track shortly before its predicted boundary."""
+        if (
+            self.session is None
+            or segment.precue_attempted
+            or not segment.source_track_uri
+            or not self.player.get_config_value(CONF_EXPERIMENTAL_GAPLESS_PRECUE, False)
+        ):
+            return None
+        from music_assistant.providers.spotify_connect.provider import SpotifyConnectProvider
+
+        provider = self.mass.get_provider(self.session.provider_instance_id)
+        if not isinstance(provider, SpotifyConnectProvider):
+            return None
+        upcoming = provider.get_cached_next_track_metadata(
+            self.session.source_id, segment.source_track_uri
+        )
+        current = self._source_metadata()
+        if (
+            upcoming is None
+            or not upcoming.uri
+            or upcoming.uri == segment.source_track_uri
+            or not upcoming.title
+            or not upcoming.artist
+            or not upcoming.album
+            or not upcoming.image_url
+            or current is None
+            or current.uri != segment.source_track_uri
+            or not current.duration
+            or current.elapsed_time is None
+            or not current.elapsed_time_last_updated
+        ):
+            return None
+        elapsed = current.elapsed_time + max(0, time.time() - current.elapsed_time_last_updated)
+        remaining = current.duration - elapsed
+        if not 0 < remaining <= PRECUE_LEAD_SECONDS:
+            return None
+        # The candidate is never used for PCM until the backend actually reports
+        # its track URI. No speculative track audio is pulled from Spotify.
+        return upcoming
+
+    def _confirm_precue(self, current: _Segment, candidate: _Segment) -> bool | None:
+        """Confirm the pre-cued target against the real source transition."""
+        actual = self._metadata()
+        if actual is None or not self._track_changed(current, *actual):
+            return None
+        if actual[1] != candidate.source_track_uri:
+            return False
+        candidate.media = actual[0]
+        candidate.confirmed.set()
+        return True
+
+    def _discard_segment(self, segment: _Segment) -> None:
+        segment.discarded = True
+        segment.confirmed.set()
+        self._segments.pop(segment.url.removeprefix(self.mass.streams.base_url), None)
+
     async def _stage_next(self, current: _Segment, next_segment: _Segment) -> bool:
         await self.ready.wait()
         lock_id = self.player.protocol_parent_id or self.player.player_id
@@ -473,7 +556,8 @@ class GaplessAudioSource:
                 async with asyncio.timeout(HANDOFF_TIMEOUT):
                     await device.async_set_next_transport_uri(next_segment.url, title, didl)
             except (UpnpError, TimeoutError, OSError):
-                self._staging_failed = True
+                if not next_segment.precued:
+                    self._staging_failed = True
                 self.player.logger.warning(
                     "DLNA gapless source: SetNext failed; keeping current stream", exc_info=True
                 )
@@ -519,29 +603,44 @@ class GaplessAudioSource:
                         continue
                     now = time.monotonic()
                     # Keep feeding the current encoder during the SOAP round trip.
-                    # Switch only after SetNext succeeds, at a whole PCM frame.
+                    # A pre-cued URI is committed only at the actual metadata boundary.
                     if successor is not None and self._stage_task and self._stage_task.done():
                         try:
                             staged = self._stage_task.result()
                         except Exception:
-                            self._staging_failed = True
+                            if not successor.precued:
+                                self._staging_failed = True
                             self.player.logger.exception("DLNA next URI preparation failed")
                             staged = False
-                        if staged:
-                            # Match the successful paced test: the next encoder is
-                            # already running when the renderer requests its URI.
-                            segment.successor = successor
-                            if self.group is not None:
-                                self._group_positions[successor.url] = frames
-                            self._start_encoder(successor)
-                            await self._put(segment, None)
-                            segment = successor
-                        else:
-                            self._segments.pop(
-                                successor.url.removeprefix(self.mass.streams.base_url), None
-                            )
-                        successor = None
-                        self._stage_task = None
+                        waiting = False
+                        if staged and successor.precued:
+                            confirmed = self._confirm_precue(segment, successor)
+                            if confirmed is None:
+                                waiting = True
+                            elif not confirmed:
+                                # Skip/reorder: replace speculative NextURI with the
+                                # actually playing track using the normal handoff.
+                                self.player.logger.debug(
+                                    "DLNA pre-cue superseded by a different track"
+                                )
+                                staged = False
+                                last_check = 0.0
+                            else:
+                                self.player.logger.debug(
+                                    "DLNA pre-cue confirmed for %r", successor.media.title
+                                )
+                        if not waiting:
+                            if staged:
+                                segment.successor = successor
+                                if self.group is not None:
+                                    self._group_positions[successor.url] = frames
+                                self._start_encoder(successor)
+                                await self._put(segment, None)
+                                segment = successor
+                            else:
+                                self._discard_segment(successor)
+                            successor = None
+                            self._stage_task = None
                     if (
                         successor is None
                         and self.ready.is_set()
@@ -561,10 +660,24 @@ class GaplessAudioSource:
                                 self._stage_task = asyncio.create_task(
                                     self._stage_next(segment, successor)
                                 )
+                            elif upcoming := self._precue_metadata(segment):
+                                segment.precue_attempted = True
+                                successor = self._new_segment(
+                                    self._source_media(upcoming), upcoming.uri, precued=True
+                                )
+                                self._stage_task = asyncio.create_task(
+                                    self._stage_next(segment, successor)
+                                )
+                                self.player.logger.debug(
+                                    "DLNA pre-cue: registering %r before track change",
+                                    successor.media.title,
+                                )
                     await self._put(segment, chunk)
                     frames += len(chunk) // frame_bytes
                 if self._stage_task and not self._stage_task.done():
                     self._stage_task.cancel()
+                if successor is not None:
+                    self._discard_segment(successor)
                 if tail:
                     self.player.logger.debug(
                         "DLNA gapless source: discarded %s trailing incomplete PCM bytes",
@@ -660,6 +773,15 @@ class GaplessAudioSource:
         if request.method == "HEAD":
             await response.prepare(request)
             return response
+        if segment.precued and not segment.confirmed.is_set():
+            self.player.logger.debug("DLNA pre-cue: early GET for %r", segment.media.title)
+            try:
+                async with asyncio.timeout(HANDOFF_TIMEOUT):
+                    await segment.confirmed.wait()
+            except TimeoutError as err:
+                raise web.HTTPServiceUnavailable(reason="Next track not confirmed") from err
+        if segment.discarded or not self._active():
+            raise web.HTTPNotFound()
         # A second reader of a live segment would steal samples from the first.
         if segment.requested:
             raise web.HTTPConflict(reason="Live segment already requested")

@@ -702,7 +702,7 @@ async def test_position_sync_maps_to_seconds() -> None:
 
 
 async def test_queue_changed_maps_entries() -> None:
-    """A queue_changed event maps its entries to normalized uid/uri/source/name entries."""
+    """A queue_changed event maps entries and retains available track metadata."""
     backend, events = _make_backend()
     previous = [
         SoloistQueueEntry(
@@ -722,7 +722,15 @@ async def test_queue_changed_maps_entries() -> None:
             item=SoloistEntity(
                 uri="spotify:track:t1",
                 entity_type="track",
-                decorations={"identity": {"name": "Queued Song"}},
+                decorations={
+                    "identity": {"name": "Queued Song"},
+                    "playback": {"duration_ms": 180000},
+                    "creators": [
+                        {"entity": {"decorations": {"identity": {"name": "Artist"}}}}
+                    ],
+                    "parent": {"entity": {"decorations": {"identity": {"name": "Album"}}}},
+                    "visual_identity": {"cover": [{"url": "http://img.invalid/cover.jpg"}]},
+                },
             ),
         ),
         # a name-less entry is tolerated (decorations is an extensible bag)
@@ -765,6 +773,14 @@ async def test_queue_changed_maps_entries() -> None:
         # an unrecognized source value degrades to UNKNOWN instead of raising
         ("u3", "spotify:track:t3", QueueEntrySource.UNKNOWN, "Titled Song"),
     ]
+    metadata = queue.upcoming[0].metadata
+    assert metadata is not None
+    assert metadata.track_uri == "spotify:track:t1"
+    assert metadata.title == "Queued Song"
+    assert metadata.artist == "Artist"
+    assert metadata.album == "Album"
+    assert metadata.image_url == "http://img.invalid/cover.jpg"
+    assert metadata.duration == 180
 
 
 async def test_options_changed_maps_shuffle_and_repeat() -> None:

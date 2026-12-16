@@ -1,5 +1,6 @@
 """Regression tests for DLNA live-source metadata handoff."""
 
+import time
 from dataclasses import replace
 from unittest.mock import MagicMock
 
@@ -11,6 +12,7 @@ from music_assistant.helpers.upnp import create_didl_metadata
 from music_assistant.models.plugin import PluginProvider
 from music_assistant.providers.dlna.constants import CONF_COMBINE_ARTIST_TITLE
 from music_assistant.providers.dlna.gapless_source import GaplessAudioSource, _Segment
+from music_assistant.providers.spotify_connect.provider import SpotifyConnectProvider
 
 
 def _source() -> GaplessAudioSource:
@@ -136,3 +138,88 @@ def test_initial_didl_contains_full_metadata() -> None:
     assert "<upnp:albumArtURI>http://ma/cover.jpg</upnp:albumArtURI>" in didl
     assert 'duration="00:02:40"' in didl
     assert "spotify:track:" not in didl
+
+
+def _upcoming() -> StreamMetadata:
+    return StreamMetadata(
+        uri="spotify:track:two",
+        title="Next",
+        artist="Artist",
+        album="Album",
+        image_url="http://ma/next.jpg",
+        duration=200,
+    )
+
+
+def test_precue_only_near_track_boundary() -> None:
+    """Metadata can be prepared early, but only near the predicted end."""
+    source = _source()
+    provider = MagicMock(spec=SpotifyConnectProvider)
+    source.mass.get_provider.return_value = provider
+    provider.get_cached_next_track_metadata.return_value = _upcoming()
+    current = source.session.stream_metadata
+    current.elapsed_time_last_updated = int(time.time())
+    assert source._precue_metadata(source.first) is None
+    current.elapsed_time = 178
+    assert source._precue_metadata(source.first) == (
+        provider.get_cached_next_track_metadata.return_value
+    )
+    provider.get_cached_next_track_metadata.return_value.image_url = None
+    assert source._precue_metadata(source.first) is None
+
+
+def test_precue_waits_for_real_transition() -> None:
+    """Do not end the current stream or release an early GET on a prediction."""
+    source = _source()
+    candidate = source._new_segment(
+        source._source_media(_upcoming()), "spotify:track:two", precued=True
+    )
+    assert not candidate.confirmed.is_set()
+    assert source._confirm_precue(source.first, candidate) is None
+    assert not candidate.confirmed.is_set()
+    actual = _upcoming()
+    actual.title = "Actual title"
+    source.session.stream_metadata = actual
+    assert source._confirm_precue(source.first, candidate) is True
+    assert candidate.confirmed.is_set()
+    assert candidate.media.title == "Actual title"
+
+
+def test_skip_discards_wrong_precue() -> None:
+    """Skipping to another URI cannot route its samples into the predicted track."""
+    source = _source()
+    candidate = source._new_segment(
+        source._source_media(_upcoming()), "spotify:track:two", precued=True
+    )
+    source.session.stream_metadata = StreamMetadata(uri="spotify:track:three", title="Skip")
+    assert source._confirm_precue(source.first, candidate) is False
+    assert not candidate.confirmed.is_set()
+    source._discard_segment(candidate)
+    assert candidate.discarded and candidate.confirmed.is_set()
+    assert candidate.url.removeprefix(source.mass.streams.base_url) not in source._segments
+
+
+def test_cached_queue_is_scoped_to_current_track() -> None:
+    """An old queue snapshot must never supply a candidate for another track."""
+    provider = MagicMock()
+    daemon = MagicMock()
+    provider._daemons = {"source": daemon}
+    daemon.spotify_session_active = True
+    daemon.backend.supports_queue_control = True
+    daemon.stream_metadata.uri = "spotify:track:one"
+    daemon.queue_track_uri = "spotify:track:one"
+    daemon.next_track_metadata = MagicMock(
+        track_uri="spotify:track:two",
+        title="Next",
+        artist="Artist",
+        album="Album",
+        image_url="http://ma/next.jpg",
+        duration=200,
+    )
+    get_next = SpotifyConnectProvider.get_cached_next_track_metadata
+    next_track = get_next(provider, "source", "spotify:track:one")
+    assert next_track is not None
+    assert next_track.uri == "spotify:track:two"
+    assert get_next(provider, "source", "spotify:track:wrong") is None
+    daemon.spotify_session_active = False
+    assert get_next(provider, "source", "spotify:track:one") is None

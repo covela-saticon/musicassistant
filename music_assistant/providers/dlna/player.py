@@ -251,7 +251,7 @@ class DLNAPlayer(Player):
             media_duration = None
         if self._gapless_source is not None:
             self._gapless_source.observe_renderer(
-                _device_uri, media_title, media_artist, media_album
+                _device_uri, media_title, media_artist, media_album, media_image_url
             )
         self.set_current_media(
             uri=_device_uri,

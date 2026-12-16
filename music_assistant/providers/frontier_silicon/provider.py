@@ -9,9 +9,18 @@ from music_assistant_models.config_entries import ConfigEntry
 from music_assistant_models.enums import ConfigEntryType, EventType, PlaybackState
 
 from music_assistant.models.player_provider import PlayerProvider
+from music_assistant.providers.dlna.constants import (
+    CONF_COMBINE_ARTIST_TITLE,
+    CONF_EXPERIMENTAL_GAPLESS_GROUP,
+    CONF_EXPERIMENTAL_GAPLESS_SOURCE,
+)
 from music_assistant.providers.dlna.player import DLNAPlayer
 
-from .constants import CONF_NATIVE_POWER
+from .constants import (
+    CONF_FORCE_CONTENT_LENGTH,
+    CONF_NATIVE_POWER,
+    CONF_REPLACE_PAUSE_WITH_STOP,
+)
 from .player import FrontierSiliconPlayer, frontier_player_id
 
 if TYPE_CHECKING:
@@ -51,6 +60,41 @@ class FrontierSiliconProvider(PlayerProvider):
                 type=ConfigEntryType.BOOLEAN,
                 label="Native power control",
                 description="Use the actual device standby state and switch power via FSAPI.",
+                default_value=True,
+            ),
+            ConfigEntry(
+                key=CONF_COMBINE_ARTIST_TITLE,
+                type=ConfigEntryType.BOOLEAN,
+                label="Combine artist and title",
+                description="Display artist and title together on compatible Block devices.",
+                default_value=True,
+            ),
+            ConfigEntry(
+                key=CONF_EXPERIMENTAL_GAPLESS_SOURCE,
+                type=ConfigEntryType.BOOLEAN,
+                label="Gapless live source metadata",
+                description="Use the tested segmented FLAC handoff for Spotify Connect.",
+                default_value=True,
+            ),
+            ConfigEntry(
+                key=CONF_EXPERIMENTAL_GAPLESS_GROUP,
+                type=ConfigEntryType.BOOLEAN,
+                label="Gapless group metadata",
+                description="Use the tested group handoff with live source handoff enabled.",
+                default_value=True,
+            ),
+            ConfigEntry(
+                key=CONF_FORCE_CONTENT_LENGTH,
+                type=ConfigEntryType.BOOLEAN,
+                label="Forced content length",
+                description="Use the compatible HTTP profile for validated Block devices.",
+                default_value=True,
+            ),
+            ConfigEntry(
+                key=CONF_REPLACE_PAUSE_WITH_STOP,
+                type=ConfigEntryType.BOOLEAN,
+                label="Replace pause with stop",
+                description="Stop playback and release the queue and streaming session on pause.",
                 default_value=True,
             ),
         )

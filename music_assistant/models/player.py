@@ -1216,7 +1216,23 @@ class Player(ABC):
             perform runtime type validation. Callers are responsible for ensuring the
             specified type matches the actual config value type.
         """
+        if self.protocol_parent_id and (
+            parent := self.mass.players.get_player(self.protocol_parent_id)
+        ):
+            if (value := parent.get_protocol_config_override(self, key)) is not None:
+                return value
         return self.config.get_value(key, default)
+
+    def get_protocol_config_override(
+        self, protocol_player: Player, key: str
+    ) -> ConfigValueType:
+        """
+        Return an optional native-provider override for a linked transport setting.
+
+        None keeps the transport's own configuration. Providers must scope overrides
+        to their own compatible endpoints and may not change persisted player data.
+        """
+        return None
 
     def get_setup_value(self, key: str, default: ConfigValueType = None) -> ConfigValueType:
         """
@@ -1295,7 +1311,7 @@ class Player(ABC):
         """
         output_player = self.resolve_output_player()
         if output_player is not self and key in output_player.config.values:
-            return output_player.config.get_value(key, default)
+            return output_player.get_config_value(key, default)
         return self.get_config_value(key, default)
 
     async def on_config_updated(self) -> None:

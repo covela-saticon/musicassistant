@@ -2817,5 +2817,18 @@
   "provider.zvuk_music.media.recommendations.editorial.name": "Collections",
   "provider.zvuk_music.media.recommendations.editorial.subtitle": "Editorial playlists from Zvuk by genre",
   "provider.zvuk_music.setup_flow.user.description": "Music Assistant needs your personal Zvuk X-Auth-Token to reach your account and library.",
-  "provider.zvuk_music.setup_flow.user.title": "Connect to Zvuk"
+  "provider.zvuk_music.setup_flow.user.title": "Connect to Zvuk",
+  "provider.frontier_silicon.config_entries.combine_artist_title.description": "Display artist and title together on compatible Block devices.",
+  "provider.frontier_silicon.config_entries.combine_artist_title.label": "Combine artist and title",
+  "provider.frontier_silicon.config_entries.experimental_gapless_group.description": "Use the tested group handoff with live source handoff enabled.",
+  "provider.frontier_silicon.config_entries.experimental_gapless_group.label": "Gapless group metadata",
+  "provider.frontier_silicon.config_entries.experimental_gapless_source.description": "Use the tested segmented FLAC handoff for Spotify Connect.",
+  "provider.frontier_silicon.config_entries.experimental_gapless_source.label": "Gapless live source metadata",
+  "provider.frontier_silicon.config_entries.force_content_length.description": "Use the compatible HTTP profile for validated Block devices.",
+  "provider.frontier_silicon.config_entries.force_content_length.label": "Forced content length",
+  "provider.frontier_silicon.config_entries.native_power.description": "Use the actual device standby state and switch power via FSAPI.",
+  "provider.frontier_silicon.config_entries.native_power.label": "Native power control",
+  "provider.frontier_silicon.config_entries.replace_pause_with_stop.description": "Stop playback and release the queue and streaming session on pause.",
+  "provider.frontier_silicon.config_entries.replace_pause_with_stop.label": "Replace pause with stop",
+  "provider.frontier_silicon.manifest.description": "Native controls for Frontier Silicon radios and audio systems using DLNA playback."
 }

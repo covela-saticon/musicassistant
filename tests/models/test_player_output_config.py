@@ -151,3 +151,33 @@ class TestGetOutputConfigValue:
         parent.set_active_output_protocol("child")
 
         assert parent.get_output_config_value(CONF_HTTP_PROFILE, "default") == "default"
+
+
+    def test_native_provider_override_reaches_both_config_paths(
+        self, mock_mass: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A centrally managed profile wins without rewriting the transport's config."""
+        parent, child = _make_parent_and_child(mock_mass)
+        child.set_config(_player_config("child", [_http_profile_entry("chunked")]))
+        child.set_protocol_parent_id("parent")
+        parent.set_active_output_protocol("child")
+        override = MagicMock(return_value="forced_content_length")
+        monkeypatch.setattr(parent, "get_protocol_config_override", override)
+
+        assert child.get_config_value(CONF_HTTP_PROFILE, "default") == "forced_content_length"
+        assert parent.get_output_config_value(CONF_HTTP_PROFILE, "default") == (
+            "forced_content_length"
+        )
+        assert child.config.get_value(CONF_HTTP_PROFILE) == "chunked"
+
+        override.return_value = None
+        assert child.get_config_value(CONF_HTTP_PROFILE, "default") == "chunked"
+
+    def test_false_override_does_not_fall_back(
+        self, mock_mass: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Turning off a central option must not revive an old per-player value."""
+        parent, child = _make_parent_and_child(mock_mass)
+        child.set_protocol_parent_id("parent")
+        monkeypatch.setattr(parent, "get_protocol_config_override", MagicMock(return_value=False))
+        assert child.get_config_value("test_boolean", True) is False

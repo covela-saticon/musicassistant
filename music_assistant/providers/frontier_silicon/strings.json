@@ -3,6 +3,26 @@
     "native_power": {
       "label": "Native power control",
       "description": "Use the actual device standby state and switch power via FSAPI."
+    },
+    "combine_artist_title": {
+      "label": "Combine artist and title",
+      "description": "Display artist and title together on compatible Block devices."
+    },
+    "experimental_gapless_source": {
+      "label": "Gapless live source metadata",
+      "description": "Use the tested segmented FLAC handoff for Spotify Connect."
+    },
+    "experimental_gapless_group": {
+      "label": "Gapless group metadata",
+      "description": "Use the tested group handoff with live source handoff enabled."
+    },
+    "force_content_length": {
+      "label": "Forced content length",
+      "description": "Use the compatible HTTP profile for validated Block devices."
+    },
+    "replace_pause_with_stop": {
+      "label": "Replace pause with stop",
+      "description": "Stop playback and release the queue and streaming session on pause."
     }
   },
   "manifest": {

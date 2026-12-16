@@ -3480,5 +3480,18 @@
   "provider.plex.config_entries.stream_quality.options.192": "192 kbit\/s",
   "provider.plex.config_entries.stream_quality.options.320": "320 kbit\/s",
   "provider.plex.config_entries.stream_quality.options.96": "96 kbit\/s",
-  "provider.plex.config_entries.stream_quality.options.original": "Original"
+  "provider.plex.config_entries.stream_quality.options.original": "Original",
+  "provider.frontier_silicon.config_entries.combine_artist_title.description": "Interpret und Titel gemeinsam auf kompatiblen Block-Geräten anzeigen.",
+  "provider.frontier_silicon.config_entries.combine_artist_title.label": "Interpret und Titel kombinieren",
+  "provider.frontier_silicon.config_entries.experimental_gapless_group.description": "Die getestete Gruppenübergabe verwenden, wenn die Live-Übergabe ebenfalls aktiviert ist.",
+  "provider.frontier_silicon.config_entries.experimental_gapless_group.label": "Unterbrechungsfreie Titelwechsel in Gruppen",
+  "provider.frontier_silicon.config_entries.experimental_gapless_source.description": "Die getestete FLAC-Übergabe für Spotify Connect verwenden.",
+  "provider.frontier_silicon.config_entries.experimental_gapless_source.label": "Unterbrechungsfreie Titelwechsel (Spotify Connect)",
+  "provider.frontier_silicon.config_entries.force_content_length.description": "Das kompatible HTTP-Profil für getestete Block-Geräte verwenden.",
+  "provider.frontier_silicon.config_entries.force_content_length.label": "Erzwungene Inhaltslänge",
+  "provider.frontier_silicon.config_entries.native_power.description": "Den tatsächlichen Standby-Zustand lesen und das Gerät über FSAPI schalten.",
+  "provider.frontier_silicon.config_entries.native_power.label": "Native Ein- und Ausschaltung",
+  "provider.frontier_silicon.config_entries.replace_pause_with_stop.description": "Bei Pause die Wiedergabe beenden und die Warteschlangen- und Stream-Sitzung freigeben.",
+  "provider.frontier_silicon.config_entries.replace_pause_with_stop.label": "Pause durch Stopp ersetzen",
+  "provider.frontier_silicon.manifest.description": "Native Steuerung von Frontier-Silicon-Radios und Audiosystemen mit DLNA-Wiedergabe."
 }

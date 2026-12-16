@@ -3,6 +3,10 @@
     "native_power": {
       "label": "Native power control",
       "description": "Use the device's actual power state and standby commands via FSAPI."
+    },
+    "fsapi_pin": {
+      "label": "FSAPI PIN",
+      "description": "Four-digit local network control PIN. All detected devices must use this PIN."
     }
   },
   "manifest": {

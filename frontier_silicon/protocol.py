@@ -11,7 +11,7 @@ from music_assistant_models.errors import PlayerCommandFailed
 
 from music_assistant.models.player_protocol import PlayerProtocol
 
-from .fsapi import FrontierPowerClient, FrontierPowerError
+from .fsapi import POWER_POLL_INTERVAL, FrontierPowerClient, FrontierPowerError
 
 if TYPE_CHECKING:
     from .provider import FrontierProvider
@@ -27,7 +27,7 @@ class FrontierControlProtocol(PlayerProtocol):
 
     _attr_role = ProtocolRole.CONTROL
     _attr_needs_poll = True
-    _attr_poll_interval = 15
+    _attr_poll_interval = POWER_POLL_INTERVAL
 
     def __init__(
         self,
@@ -38,7 +38,9 @@ class FrontierControlProtocol(PlayerProtocol):
     ) -> None:
         """A new control protocol for a device confirmed to support FSAPI."""
         super().__init__(provider, frontier_protocol_id(renderer.protocol_id))
+        self._frontier_provider = provider
         self._renderer_id = renderer.protocol_id
+        self._description_url = getattr(renderer, "description_url", "")
         self._client = client
         self._power_lock = asyncio.Lock()
         self._attr_name = renderer.name
@@ -90,10 +92,38 @@ class FrontierControlProtocol(PlayerProtocol):
         renderer = self._renderer()
         return renderer.source_list if renderer else []
 
+    async def _refresh_endpoint(self) -> None:
+        """Revalidate a renderer's changed network address before any power command."""
+        renderer = self._renderer()
+        if renderer is None:
+            raise FrontierPowerError("The associated DLNA renderer is no longer registered.")
+        url = getattr(renderer, "description_url", "")
+        # DLNA can lose its live device object during network standby. The last
+        # confirmed address is still usable, but a new address needs a fresh identity.
+        if url == self._description_url:
+            return
+        device = getattr(renderer, "device", None)
+        if device is None:
+            raise FrontierPowerError("The changed renderer address is not confirmed.")
+        client = FrontierPowerClient.from_renderer(
+            self.mass.http_session,
+            device.manufacturer,
+            url,
+            model=device.model_name,
+            model_description=getattr(device, "model_description", None),
+            pin=self._frontier_provider.fsapi_pin,
+        )
+        if client is None:
+            raise FrontierPowerError("The changed renderer address is not eligible.")
+        await client.get_power()
+        self._client = client
+        self._description_url = url
+
     async def poll(self) -> None:
         """A failed request means unknown, not that the physical radio is off."""
         async with self._power_lock:
             try:
+                await self._refresh_endpoint()
                 self._attr_powered = await self._client.get_power()
                 self._attr_available = True
             except FrontierPowerError:
@@ -105,6 +135,7 @@ class FrontierControlProtocol(PlayerProtocol):
         """Command only this receiver and report its confirmed physical state."""
         async with self._power_lock:
             try:
+                await self._refresh_endpoint()
                 self._attr_powered = await self._client.set_power(powered)
                 self._attr_available = True
             except FrontierPowerError as err:

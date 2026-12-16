@@ -1,0 +1,37 @@
+name: Music Assistant Frontier Modules DEV
+version: "2.11.0rc10-frontier.modules.1"
+slug: music_assistant_frontier_modules_dev
+description: Separate official MA 2.11 RC10 instance with an external Frontier provider.
+url: https://github.com/covela-saticon/musicassistant/tree/covela-frontier-modules-dev
+arch:
+  - amd64
+  - aarch64
+homeassistant_api: true
+hassio_api: true
+hassio_role: manager
+auth_api: true
+host_network: true
+ingress: true
+ingress_port: 8094
+audio: true
+panel_icon: mdi:music-assistant
+panel_title: Frontier Modules DEV
+panel_admin: true
+init: false
+apparmor: true
+map:
+  - media:rw
+  - ssl:ro
+backup_exclude:
+  - cache.db
+  - collage_images/*
+  - .cache/*
+  - library.db.backup
+stage: experimental
+image: ghcr.io/covela-saticon/music-assistant-covela
+tmpfs: true
+options: {}
+schema: {}
+privileged:
+  - SYS_ADMIN
+  - DAC_READ_SEARCH

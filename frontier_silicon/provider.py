@@ -11,10 +11,22 @@ from music_assistant_models.enums import ConfigEntryType, PlaybackState
 
 from music_assistant.models.player_provider import PlayerProvider
 
-from .fsapi import FrontierPowerClient, FrontierPowerError
+from .fsapi import DEFAULT_PIN, FrontierPowerClient, FrontierPowerError, validate_pin
 from .protocol import FrontierControlProtocol, frontier_protocol_id
 
 CONF_NATIVE_POWER = "native_power"
+CONF_FSAPI_PIN = "fsapi_pin"
+
+
+def valid_pin(value: object) -> bool:
+    """Validate a configured four-digit local device PIN."""
+    if not isinstance(value, str):
+        return False
+    try:
+        validate_pin(value)
+    except ValueError:
+        return False
+    return True
 
 
 class FrontierProvider(PlayerProvider):
@@ -30,6 +42,14 @@ class FrontierProvider(PlayerProvider):
                 description="Use native FSAPI standby control for compatible devices.",
                 default_value=True,
             ),
+            ConfigEntry(
+                key=CONF_FSAPI_PIN,
+                type=ConfigEntryType.SECURE_STRING,
+                label="FSAPI PIN",
+                description="Four-digit local device PIN, shared by recognized receivers.",
+                default_value=DEFAULT_PIN,
+                validate=valid_pin,
+            ),
         )
 
     async def handle_async_init(self) -> None:
@@ -38,6 +58,11 @@ class FrontierProvider(PlayerProvider):
         self._discovery_task: asyncio.Task | None = None
         self._stopping = False
         self._retry_after: dict[str, float] = {}
+
+    @property
+    def fsapi_pin(self) -> str:
+        """Return the configured PIN, validated before a network request."""
+        return validate_pin(self.get_config_value(CONF_FSAPI_PIN, DEFAULT_PIN))
 
     async def loaded_in_mass(self) -> None:
         """Find existing devices, then discover newly available ones."""
@@ -93,12 +118,14 @@ class FrontierProvider(PlayerProvider):
                 device = getattr(renderer, "device", None)
                 if device is None:
                     continue
+                description_url = getattr(renderer, "description_url", "")
                 client = FrontierPowerClient.from_renderer(
                     self.mass.http_session,
                     device.manufacturer,
-                    getattr(renderer, "description_url", ""),
+                    description_url,
                     model=device.model_name,
-                    model_description=device.model_description,
+                    model_description=getattr(device, "model_description", None),
+                    pin=self.fsapi_pin,
                 )
                 if client is None:
                     continue
@@ -111,12 +138,14 @@ class FrontierProvider(PlayerProvider):
                 if (
                     self._stopping
                     or renderer.player is None
+                    or getattr(renderer, "description_url", "") != description_url
                     or renderer.player.own_protocol is not None
                     or renderer.playback_state != PlaybackState.IDLE
                     or renderer.player.active_group
                     or renderer.player.synced_to
                 ):
                     continue
+                self._retry_after.pop(protocol_id, None)
                 await self.mass.players.register(
                     FrontierControlProtocol(self, renderer, client, powered)
                 )

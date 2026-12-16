@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Network
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 from xml.etree import ElementTree
@@ -18,6 +18,7 @@ MAX_XML_BYTES = 4096
 POWER_PATH = "netRemote.sys.power"
 DEFAULT_PIN = "1234"
 POWER_POLL_INTERVAL = 15
+LOCAL_NETWORKS = tuple(IPv4Network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 
 class FrontierPowerError(Exception):
@@ -27,14 +28,14 @@ class FrontierPowerError(Exception):
 def validate_ip(value: str) -> str:
     """Accept an explicit private IPv4 address, not a URL or arbitrary host."""
     address = IPv4Address(value.strip())
-    if not address.is_private or address.is_loopback or address.is_unspecified or address.is_multicast:
+    if not any(address in network for network in LOCAL_NETWORKS):
         raise ValueError("Enter the private IPv4 address of the Frontier Silicon device.")
     return str(address)
 
 
 def validate_pin(value: str) -> str:
     """Validate the device's four-digit FSAPI PIN."""
-    if len(value) != 4 or not value.isascii() or not value.isdigit():
+    if not isinstance(value, str) or len(value) != 4 or not value.isascii() or not value.isdigit():
         raise ValueError("Enter the four-digit FSAPI PIN.")
     return value
 
@@ -75,6 +76,7 @@ class FrontierPowerClient:
         *,
         model: str | None = None,
         model_description: str | None = None,
+        pin: str = DEFAULT_PIN,
     ) -> FrontierPowerClient | None:
         """Create a client only for an identified Frontier renderer on a private IPv4."""
         vendor = (manufacturer or "").casefold()
@@ -88,8 +90,10 @@ class FrontierPowerClient:
         if not (is_frontier or is_block_c or is_frontier_firmware):
             return None
         try:
-            host = urlparse(description_url).hostname
-            return cls(session, host, DEFAULT_PIN) if host else None
+            parsed = urlparse(description_url)
+            if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+                return None
+            return cls(session, parsed.hostname, pin) if parsed.hostname else None
         except ValueError:
             return None
 

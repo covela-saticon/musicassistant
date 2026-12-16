@@ -24,6 +24,7 @@ from music_assistant.constants import (
 )
 from music_assistant.controllers.players.constants import PlayerLockPurpose
 from music_assistant.controllers.streams.constants import PacingProfile, output_pacing_args
+from music_assistant.controllers.streams.output_policy import CONF_FORCE_FLAC_24
 from music_assistant.helpers.audio import calculate_content_length, pcm_container_bit_depth
 from music_assistant.helpers.ffmpeg import get_ffmpeg_stream
 from music_assistant.helpers.playback_metadata import display_title, resolve_playback_metadata
@@ -182,6 +183,7 @@ class GaplessAudioSource:
                 content_sample_rate=pcm.sample_rate,
                 content_bit_depth=pcm.bit_depth,
                 media_type=MediaType.AUDIO_SOURCE,
+                source_based_output=player.get_config_value(CONF_FORCE_FLAC_24, False) is True,
             )
             if output.content_type != ContentType.FLAC or output.bit_depth != 24:
                 return None

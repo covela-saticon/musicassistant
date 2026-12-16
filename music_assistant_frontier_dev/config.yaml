@@ -1,8 +1,8 @@
-name: Music Assistant Covela Stable
-version: "2.10.16-covela.6"
-slug: music_assistant_covela
-description: Music Assistant 2.10.16 with Covela audio output, DLNA title updates and native Frontier device and group power.
-url: https://github.com/covela-saticon/musicassistant/tree/covela-ha
+name: Music Assistant Frontier DEV
+version: "2.10.16-frontier.dev.1"
+slug: music_assistant_frontier_dev
+description: Experimental Frontier Silicon player integration based on Music Assistant 2.10.16.
+url: https://github.com/covela-saticon/musicassistant/tree/covela-frontier-dev-ha
 arch:
   - amd64
   - aarch64
@@ -18,7 +18,7 @@ ingress: true
 ingress_port: 8094
 audio: true
 panel_icon: mdi:music-assistant
-panel_title: Music Assistant Covela
+panel_title: Music Assistant Frontier DEV
 panel_admin: false
 uart: false
 apparmor: true
@@ -31,7 +31,7 @@ backup_exclude:
   - collage_images/*
   - .cache/*
   - library.db.backup
-stage: stable
+stage: experimental
 image: ghcr.io/covela-saticon/music-assistant-covela
 tmpfs: true
 options:

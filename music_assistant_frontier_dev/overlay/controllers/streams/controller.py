@@ -666,7 +666,7 @@ class StreamsController(CoreController):
         )
         output_codec = (
             ContentType.WAV
-            if prefer_wav_for_live_sources
+            if prefer_wav_for_live_sources and policy.flac_24 is not True
             else policy.select(media.media_type, source_format)
         )
         self.logger.debug(
@@ -935,9 +935,10 @@ class StreamsController(CoreController):
                 ),
             )
             automatic_flac = (
-                output_policy.uses_source(queue_item.media_type)
+                output_policy.uses_24bit_flac(
+                    queue_item.media_type, ContentType.try_parse(request.match_info["fmt"])
+                )
                 and output_policy.select_item(queue_item) == ContentType.FLAC
-                and ContentType.try_parse(request.match_info["fmt"]) == ContentType.FLAC
             )
             pcm_format = await self.audio.select_pcm_format(
                 player=player,
@@ -1381,7 +1382,10 @@ class StreamsController(CoreController):
             output_policy.uses_source(start_queue_item.media_type)
             and output_policy.select_item(start_queue_item) == requested_codec
         )
-        automatic_flac = source_based_output and requested_codec == ContentType.FLAC
+        automatic_flac = (
+            output_policy.uses_24bit_flac(start_queue_item.media_type, requested_codec)
+            and output_policy.select_item(start_queue_item) == requested_codec
+        )
         crossfade_mode = (
             self.get_crossfade_mode(queue)
             if start_queue_item.media_type == MediaType.TRACK
@@ -1473,7 +1477,7 @@ class StreamsController(CoreController):
             session_id=session_id,
             protocol_player=player,
             consumer_connected=lambda: request.transport is not None,
-            output_policy=output_policy if source_based_output else None,
+            output_policy=output_policy if source_based_output or automatic_flac else None,
             output_codec=output_format.content_type,
         )
         if overlay_active(queue):
@@ -2040,12 +2044,18 @@ class StreamsController(CoreController):
             crossfade_enabled=False,
             overlay_active=False,
         )
+        output_policy = get_http_output_policy(
+            self.mass, player, ContentType.try_parse(request.match_info["fmt"])
+        )
         output_format = await self.audio.get_output_format(
             output_format_str=request.match_info["fmt"],
             player=player,
             content_sample_rate=pcm_format.sample_rate,
             content_bit_depth=pcm_format.bit_depth,
             media_type=MediaType.AUDIO_SOURCE,
+            source_based_output=output_policy.uses_24bit_flac(
+                MediaType.AUDIO_SOURCE, ContentType.try_parse(request.match_info["fmt"])
+            ),
         )
         resp = web.StreamResponse(
             status=200,

@@ -1,19 +1,5 @@
-# Covela Music Assistant for Home Assistant
+# Music Assistant Frontier DEV
 
-Install the app repository URL in Home Assistant:
+Separate experimental Home Assistant app; does not replace Covela Stable. Add the repository URL `https://github.com/covela-saticon/musicassistant/tree/covela-frontier-dev-ha` (or the branch-specific HA repository URL). Do not run both MA servers on host network at once. Stop Stable, back up DEV data first, then test this separate instance. The DLNA provider must be loaded before adding Frontier Silicon under Player Providers.
 
-`https://github.com/covela-saticon/musicassistant#covela-ha`
-
-Covela Stable uses the original Music Assistant 2.10.16 image and applies only
-the runtime changes from the tested server commit
-`98c3bda7c1e3d77de5c53c044b9281aa4a5ebf46`.
-Release 2.10.16-covela.6 includes native Frontier Silicon power for individual devices and Universal Groups, retaining the tested DLNA title updates for Spotify Connect and groups.
-It starts normally from its container image, without installing a server
-repository or dependencies on every restart.
-
-The existing Music Assistant DEV SERVER can remain installed for development.
-Stop other Music Assistant instances before running this app: they share host
-network ports. Back up the data before migrating, and do not uninstall the
-existing instance until you have verified the new one.
-
-This release contains no personal instance data. See the app documentation.
+Source: [8a661a563787](https://github.com/covela-saticon/musicassistant/commit/8a661a5637877e517e2ddf3311e4f2acb63ff544). Shared Block settings default on. Previously stored legacy preferences remain; existing universal player IDs may need to be reselected in groups and sources. Only eligible idle renderers are adopted. Do not migrate production data until testing is complete.

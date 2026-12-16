@@ -1,23 +1,23 @@
-name: Build Covela Stable image
+name: Build Frontier DEV image
 
 on:
   push:
     branches:
-      - covela-ha
+      - covela-frontier-dev-ha
     paths:
-      - "music_assistant_covela/Dockerfile"
-      - "music_assistant_covela/overlay/**"
-      - "music_assistant_covela/install_overlay.py"
-      - "music_assistant_covela/release-version"
-      - "music_assistant_covela/test/**"
-      - ".github/workflows/covela-image.yml"
+      - "music_assistant_frontier_dev/Dockerfile"
+      - "music_assistant_frontier_dev/overlay/**"
+      - "music_assistant_frontier_dev/install_overlay.py"
+      - "music_assistant_frontier_dev/release-version"
+      - "music_assistant_frontier_dev/test/**"
+      - ".github/workflows/frontier-dev-image.yml"
 
 permissions:
   contents: read
   packages: write
 
 concurrency:
-  group: covela-stable-image
+  group: frontier-dev-image
   cancel-in-progress: false
 
 jobs:
@@ -37,8 +37,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="$(cat music_assistant_covela/release-version)"
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-covela\.[0-9]+$ ]]
+          VERSION="$(cat music_assistant_frontier_dev/release-version)"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-frontier\.dev\.[0-9]+$ ]]
           IMAGE="ghcr.io/covela-saticon/music-assistant-covela:$VERSION"
           if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
             echo "Version already exists; bump the version before changing the release."
@@ -48,7 +48,7 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with:
-          context: ./music_assistant_covela
+          context: ./music_assistant_frontier_dev
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false

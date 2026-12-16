@@ -2385,7 +2385,7 @@ class StreamsAudio:
         if (
             output_policy is not None
             and output_codec == ContentType.FLAC
-            and output_policy.uses_source(start_queue_item.media_type)
+            and output_policy.uses_24bit_flac(start_queue_item.media_type, output_codec)
             and (
                 rendering_player := protocol_player or self.mass.players.get_player(queue.queue_id)
             )

@@ -1,12 +1,7 @@
-name: Verify public Covela download
+name: Verify public Covela Meta Test download
 
 on:
-  push:
-    branches:
-      - covela-ha
-    paths:
-      - ".github/workflows/covela-public.yml"
-      - "music_assistant_covela/config.yaml"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,7 +16,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="$(sed -n 's/^version: "\(.*\)"$/\1/p' music_assistant_covela/config.yaml)"
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-covela\.[0-9]+$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-covela\.6-meta\.[0-9]+$ ]]
           export DOCKER_CONFIG="$(mktemp -d)"
           printf '{}\n' > "$DOCKER_CONFIG/config.json"
-          docker manifest inspect "ghcr.io/covela-saticon/music-assistant-covela:$VERSION"
+          docker manifest inspect "ghcr.io/covela-saticon/music-assistant-covela-meta-test:$VERSION"

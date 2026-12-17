@@ -1,3 +1,11 @@
+# 2.10.16-covela.6-meta.1
+
+- Isolated test app based on unchanged release 2.10.16-covela.6.
+- Gapless DEV at ac46c081: source track identity, consistent FLAC and DIDL tags, optional early preparation (off by default).
+- Pass known duration and position through source and group metadata snapshots; add known current track duration to regular DLNA display metadata without changing stream flags or HTTP content length.
+- Preserve unknown durations as absent. Extend metadata diagnostics and regression tests.
+- Existing audio, codec, power, and stream-limit changes retained.
+
 # 2.10.16-covela.6
 
 - Automatically discover native Frontier Silicon power control, including Block VR-120 and Block C renderers.

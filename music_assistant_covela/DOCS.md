@@ -1,6 +1,8 @@
-# Music Assistant Covela Stable
+# Music Assistant Covela Stable – Meta Test
 
 ## Release
+
+Isolated metadata test based on Stable .6 and Gapless DEV ac46c081. Known track durations are forwarded in DLNA metadata; unknown durations remain absent. Display updates on continuous streams use the existing optional segmented handoff where supported. The actual VR-120 display response needs a hardware test. Early preparation remains disabled by default.
 
 Official Music Assistant 2.10.16 runtime, with the exact source changes from
 `covela-universal-stable-auto-output` at commit
@@ -19,7 +21,7 @@ Includes:
 ## Installing and migrating
 
 Make a Home Assistant backup of your current Music Assistant DEV SERVER first.
-Disable its watchdog and start-on-boot and stop it. Install Covela Stable but
+Disable its watchdog and start-on-boot and stop it. Install Covela Meta Test but
 do not start it until its data copy is ready. Do not remove the DEV app.
 
 These apps have separate private /data directories. With both apps stopped,
@@ -30,9 +32,9 @@ Do not overwrite the destination's Supervisor-managed options.json (contains
 app-specific options). Do not copy old DEV app options or share a live database.
 Do not upload any of these files to GitHub.
 
-Keep the original data untouched. After copying, start only Covela Stable and
+Keep the original data untouched. After copying, start only Covela Meta Test and
 check groups, players, playlists, music providers, account logins and streaming.
-If any problem arises, stop Covela Stable and restart the original DEV app.
+If any problem arises, stop Covela Meta Test and restart the original DEV app.
 
 This is a custom release. Future official Music Assistant versions do not
 replace it automatically. Releases are explicitly versioned in this repository.

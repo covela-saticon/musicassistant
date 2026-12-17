@@ -535,6 +535,8 @@
   "provider.dlna.config_entries.combine_artist_title.label": "Interpret und Titel zusammen anzeigen",
   "provider.dlna.config_entries.experimental_gapless_group.description": "Aktualisiert Titelinformationen in Universal-Gruppen. Erfordert zusätzlich die Spotify-Connect-Titelwechsel-Option, FLAC mit 24 Bit und erzwungene Inhaltslänge. Bei Wiedergabestörungen deaktivieren.",
   "provider.dlna.config_entries.experimental_gapless_group.label": "Universal-Gruppe: Titelwechsel ohne Unterbrechung",
+  "provider.dlna.config_entries.experimental_gapless_precue.description": "Verwendet die Soloist-Warteschlange, um die Metadaten des nächsten Titels kurz vor dem Titelwechsel zu senden. Erfordert Titelwechsel ohne Unterbrechung. Bei Wiedergabestörungen deaktivieren.",
+  "provider.dlna.config_entries.experimental_gapless_precue.label": "Spotify Connect: Nächsten Titel frühzeitig vorbereiten (experimentell)",
   "provider.dlna.config_entries.experimental_gapless_source.description": "Aktualisiert Titelinformationen während der Spotify-Connect-Wiedergabe, ohne die Audioquelle neu zu starten. Erfordert kompatible DLNA-Geräte und FLAC mit 24 Bit. Wiedergabe nach einer Änderung neu starten.",
   "provider.dlna.config_entries.experimental_gapless_source.label": "Spotify Connect: Titelwechsel ohne Unterbrechung",
   "provider.dlna.config_entries.replace_pause_with_stop.description": "Zwingt Music Assistant dazu, die Wiedergabe zu beenden, anstatt sie anzuhalten. Aktiviere diese Option für einige ältere Streamer, die die Wiedergabe beim Streamen über UPnP\/DLNA nicht anhalten oder fortsetzen können.",

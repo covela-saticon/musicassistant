@@ -13,6 +13,7 @@ CONF_COMBINE_ARTIST_TITLE = "combine_artist_title"
 CONF_EXPERIMENTAL_LIVE_METADATA = "experimental_live_metadata"
 CONF_EXPERIMENTAL_GAPLESS_SOURCE = "experimental_gapless_source"
 CONF_EXPERIMENTAL_GAPLESS_GROUP = "experimental_gapless_group"
+CONF_EXPERIMENTAL_GAPLESS_PRECUE = "experimental_gapless_precue"
 
 PLAYER_CONFIG_ENTRIES = [
     # enable flow mode by default because
@@ -33,6 +34,12 @@ PLAYER_CONFIG_ENTRIES = [
     ),
     ConfigEntry(
         key=CONF_EXPERIMENTAL_GAPLESS_GROUP,
+        type=ConfigEntryType.BOOLEAN,
+        default_value=False,
+        advanced=True,
+    ),
+    ConfigEntry(
+        key=CONF_EXPERIMENTAL_GAPLESS_PRECUE,
         type=ConfigEntryType.BOOLEAN,
         default_value=False,
         advanced=True,

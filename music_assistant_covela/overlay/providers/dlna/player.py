@@ -251,7 +251,7 @@ class DLNAPlayer(Player):
             media_duration = None
         if self._gapless_source is not None:
             self._gapless_source.observe_renderer(
-                _device_uri, media_title, media_artist, media_album
+                _device_uri, media_title, media_artist, media_album, media_image_url
             )
         self.set_current_media(
             uri=_device_uri,
@@ -379,12 +379,18 @@ class DLNAPlayer(Player):
         )
         title = display_title(metadata, combine_artist) or media.uri
         self.logger.debug(
-            "DLNA initial metadata on %s: media=%s, combine=%s, title=%r, artist=%r",
+            "DLNA initial metadata on %s: media=%s, combine=%s, title=%r, artist=%r, "
+            "album=%r, cover=%s, duration=%s, stream_duration=%s, position=%s",
             self.display_name,
             media.media_type,
             combine_artist,
             title,
             metadata.artist,
+            metadata.album,
+            bool(metadata.image_url),
+            metadata.duration,
+            metadata.stream_duration,
+            metadata.elapsed_time,
         )
         # optimistically set the state here to help in case of a player
         # that is slow or failing to report state changes.
@@ -715,7 +721,7 @@ class DLNAPlayer(Player):
 
         try:
             self.update_state()
-        except KeyError, TypeError:
+        except (KeyError, TypeError):
             # at start the update might come faster than the config is initialized
             await asyncio.sleep(2)
             self.update_state()

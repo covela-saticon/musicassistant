@@ -14,6 +14,7 @@ from music_assistant.helpers.upnp import create_didl_metadata
 from music_assistant.providers.dlna.constants import (
     CONF_COMBINE_ARTIST_TITLE,
     CONF_EXPERIMENTAL_GAPLESS_GROUP,
+    CONF_EXPERIMENTAL_GAPLESS_PRECUE,
     CONF_EXPERIMENTAL_GAPLESS_SOURCE,
     CONF_EXPERIMENTAL_LIVE_METADATA,
     PLAYER_CONFIG_ENTRIES,
@@ -29,6 +30,7 @@ def check_entries() -> None:
         CONF_COMBINE_ARTIST_TITLE,
         CONF_EXPERIMENTAL_GAPLESS_SOURCE,
         CONF_EXPERIMENTAL_GAPLESS_GROUP,
+        CONF_EXPERIMENTAL_GAPLESS_PRECUE,
     )
     root = Path(sysconfig.get_path("purelib")) / "music_assistant" / "translations"
     for lang in ("en", "de"):
@@ -71,12 +73,16 @@ def check_group_item_identity() -> None:
     source.group.state.current_media = PlayerMedia(
         uri="new", title="Reverence (Radio Edit)", source_id="group", queue_item_id="item-1",
     )
-    assert source._metadata() is source.media
+    assert source._metadata() == (source.media, None)
     source.group.state.current_media = PlayerMedia(
         uri="next", title="Next song", source_id="group", queue_item_id="item-2",
         duration=180, elapsed_time=1,
     )
-    assert source._metadata().queue_item_id == "item-2"
+    snapshot, identity = source._metadata()
+    assert snapshot.queue_item_id == "item-2"
+    assert snapshot.duration == 180
+    assert snapshot.stream_duration == 179
+    assert identity is None
 
 
 async def check_separate_opt_in() -> None:

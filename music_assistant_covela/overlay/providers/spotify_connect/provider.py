@@ -184,6 +184,10 @@ class _PlayerDaemon:
     # the queue claim exists — and pushed to the queue once claimed in
     # on_source_selected. Cleared when the session ends.
     last_playback_options: BackendPlaybackOptions | None = None
+    queue_track_uri: str | None = None
+    next_track_metadata: BackendTrackMetadata | None = None
+    last_queue_request_uri: str | None = None
+    last_queue_request_at: float = 0
 
 
 class SpotifyConnectProvider(PluginProvider):
@@ -330,6 +334,50 @@ class SpotifyConnectProvider(PluginProvider):
         if daemon is None or not daemon.spotify_session_active:
             return None
         return daemon.stream_metadata
+
+    def get_cached_next_track_metadata(
+        self, source_id: str, current_track_uri: str
+    ) -> StreamMetadata | None:
+        """Return the backend's next queued track, scoped to the current track."""
+        daemon = self._daemons.get(source_id)
+        if (
+            daemon is None
+            or not daemon.spotify_session_active
+            or not daemon.backend.supports_queue_control
+            or daemon.stream_metadata.uri != current_track_uri
+        ):
+            return None
+        if daemon.queue_track_uri == current_track_uri:
+            metadata = daemon.next_track_metadata
+            if metadata is not None and metadata.title and metadata.track_uri:
+                return StreamMetadata(
+                    uri=metadata.track_uri,
+                    title=metadata.title,
+                    artist=metadata.artist,
+                    album=metadata.album,
+                    image_url=metadata.image_url,
+                    duration=metadata.duration,
+                    elapsed_time=0,
+                )
+            return None
+        # The local backend may send a queue snapshot unsolicited. If it has
+        # not, ask once per track; never block its event callback or poll Spotify.
+        now = time.monotonic()
+        if (
+            daemon.last_queue_request_uri != current_track_uri
+            and now - daemon.last_queue_request_at >= 10
+        ):
+            daemon.last_queue_request_uri = current_track_uri
+            daemon.last_queue_request_at = now
+            self.mass.create_task(self._request_queue_snapshot(daemon), eager_start=False)
+        return None
+
+    async def _request_queue_snapshot(self, daemon: _PlayerDaemon) -> None:
+        try:
+            async with asyncio.timeout(5):
+                await daemon.backend.request_queue(limit=2)
+        except Exception:
+            self.logger.debug("Spotify queue snapshot unavailable", exc_info=True)
 
     async def get_stream_details(self, item_id: str, media_type: MediaType) -> StreamDetails:
         """
@@ -1105,6 +1153,9 @@ class SpotifyConnectProvider(PluginProvider):
             daemon.spotify_session_active = False
             # stale options must not outlive the session they belong to
             daemon.last_playback_options = None
+            daemon.queue_track_uri = None
+            daemon.next_track_metadata = None
+            daemon.last_queue_request_uri = None
             return
         if event.type is BackendEventType.FATAL_ERROR:
             self._handle_fatal_error(daemon, event)
@@ -1117,7 +1168,11 @@ class SpotifyConnectProvider(PluginProvider):
         self._remember_context_uris(daemon, event)
 
         if event.type is BackendEventType.QUEUE_CHANGED:
-            # queue snapshots are not consumed yet (full queue-item mirroring comes later)
+            if daemon.spotify_session_active and event.queue is not None:
+                daemon.queue_track_uri = event.track_uri
+                daemon.next_track_metadata = (
+                    event.queue.upcoming[0].metadata if event.queue.upcoming else None
+                )
             return
         if event.type is BackendEventType.OPTIONS_CHANGED:
             # an options report is no reason to re-push the (unchanged) stream metadata below
@@ -1145,6 +1200,9 @@ class SpotifyConnectProvider(PluginProvider):
             daemon.spotify_session_active = False
             # stale options must not outlive the session they belong to
             daemon.last_playback_options = None
+            daemon.queue_track_uri = None
+            daemon.next_track_metadata = None
+            daemon.last_queue_request_uri = None
             prev_player_id = daemon.active_player_id
             self._clear_active_player(daemon)
             if prev_player_id:
@@ -1280,6 +1338,11 @@ class SpotifyConnectProvider(PluginProvider):
         daemon.stream_metadata.duration = metadata.duration
         daemon.stream_metadata.elapsed_time = metadata.position
         daemon.stream_metadata.elapsed_time_last_updated = int(time.time())
+        self.logger.debug(
+            "Spotify source metadata: title=%r artist=%r album=%r cover=%s duration=%s position=%s",
+            metadata.title, metadata.artist, metadata.album, bool(metadata.image_url),
+            metadata.duration, metadata.position,
+        )
 
     async def _handle_volume_event(self, daemon: _PlayerDaemon, volume: int) -> None:
         """

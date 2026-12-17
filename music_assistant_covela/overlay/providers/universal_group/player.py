@@ -523,6 +523,10 @@ class UniversalGroupPlayer(Player):
                             artist=metadata.artist,
                             album=metadata.album,
                             image_url=metadata.image_url,
+                            duration=metadata.duration,
+                            stream_duration=metadata.stream_duration,
+                            elapsed_time=metadata.elapsed_time,
+                            elapsed_time_last_updated=metadata.elapsed_time_last_updated,
                             source_id=self.player_id,
                             queue_session_id=self.stream.session_id,
                             custom_data={
@@ -585,6 +589,14 @@ class UniversalGroupPlayer(Player):
                         artist=metadata.artist if metadata else None,
                         album=metadata.album if metadata else None,
                         image_url=metadata.image_url if metadata else None,
+                        duration=metadata.duration if metadata else None,
+                        stream_duration=(
+                            max(0, int(metadata.duration - metadata.elapsed_time)) or None
+                            if metadata and metadata.duration and metadata.elapsed_time is not None
+                            else metadata.stream_duration if metadata else None
+                        ),
+                        elapsed_time=metadata.elapsed_time if metadata else None,
+                        elapsed_time_last_updated=metadata.elapsed_time_last_updated if metadata else None,
                         source_id=self.player_id,
                         queue_session_id=self.stream.session_id,
                         custom_data={
@@ -898,7 +910,7 @@ class UniversalGroupPlayer(Player):
         ):
             try:
                 await resp.write(chunk)
-            except ConnectionError, ConnectionResetError:
+            except (ConnectionError, ConnectionResetError):
                 break
 
         return resp

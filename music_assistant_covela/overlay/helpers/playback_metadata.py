@@ -38,12 +38,37 @@ def resolve_playback_metadata(mass: MusicAssistant, media: PlayerMedia) -> Playe
             metadata = item.streamdetails.stream_metadata
     if metadata is None:
         return media
+    return merge_stream_metadata(media, metadata)
+
+
+def merge_stream_metadata(media: PlayerMedia, metadata: StreamMetadata) -> PlayerMedia:
+    """Preserve available track display data without changing transport identity."""
+    duration = metadata.duration if metadata.duration and metadata.duration > 0 else None
+    position = metadata.elapsed_time
+    remaining = (
+        int(duration - max(0, position))
+        if duration is not None and position is not None
+        else None
+    )
     return replace(
         media,
         title=metadata.title or media.title,
         artist=metadata.artist or media.artist,
         album=metadata.album or media.album,
         image_url=metadata.image_url or media.image_url,
+        duration=duration if duration is not None else media.duration,
+        stream_duration=(
+            remaining if remaining and remaining > 0
+            else duration if duration is not None and position is None
+            else None if duration is not None
+            else media.stream_duration
+        ),
+        elapsed_time=position if position is not None else media.elapsed_time,
+        elapsed_time_last_updated=(
+            metadata.elapsed_time_last_updated
+            if position is not None
+            else media.elapsed_time_last_updated
+        ),
     )
 
 

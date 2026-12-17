@@ -199,10 +199,10 @@ def create_didl_metadata(
     if live_track_id is not None:
         # Use the known remaining track duration for display without advertising a
         # byte length: a live segment can still end early on a Spotify skip.
-        seconds = media.stream_duration
+        seconds = int(media.stream_duration or media.duration or 0)
         duration_attr = (
             f' duration="{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"'
-            if seconds is not None and seconds > 0
+            if seconds > 0
             else ""
         )
         art = (
@@ -238,6 +238,14 @@ def create_didl_metadata(
             else ""
         )
         album_field = f"<upnp:album>{album}</upnp:album>" if album else ""
+        # Advertise known current-track duration, not a byte length or a new
+        # transport mode. Omit it for genuinely duration-less streams.
+        seconds = int(media.stream_duration or media.duration or 0)
+        duration_attr = (
+            f' duration="{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"'
+            if include_stream_metadata and seconds > 0
+            else ""
+        )
         return (
             '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/">'
             f'<item id="flowmode" parentID="0" restricted="1">'
@@ -247,7 +255,7 @@ def create_didl_metadata(
             f"<dc:queueItemId>{escape_metadata(uri)}</dc:queueItemId>"
             f"<dc:description>Music Assistant</dc:description>"
             "<upnp:class>object.item.audioItem.audioBroadcast</upnp:class>"
-            f'<res protocolInfo="http-get:*:{mime_type}:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000">{escape_metadata(uri)}</res>'
+            f'<res{duration_attr} protocolInfo="http-get:*:{mime_type}:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000">{escape_metadata(uri)}</res>'
             "</item>"
             "</DIDL-Lite>"
         )

@@ -1,0 +1,12 @@
+{
+  "type": "player",
+  "domain": "frontier_native_group",
+  "stage": "experimental",
+  "name": "Frontier Native Group (Test)",
+  "description": "Inspect native UNDOK groups and compare renderer metadata without modifying playback.",
+  "codeowners": ["@covela-saticon"],
+  "requirements": [],
+  "multi_instance": false,
+  "builtin": false,
+  "icon": "speaker-multiple"
+}

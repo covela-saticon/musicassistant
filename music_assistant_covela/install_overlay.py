@@ -18,10 +18,12 @@ def main() -> None:
         raise RuntimeError("The stable Music Assistant package is missing")
     source = Path("/tmp/covela-overlay")
     files = sorted(path for path in source.rglob("*") if path.is_file())
-    if len(files) != 24:
-        raise RuntimeError(f"Expected 24 pinned overlay files, got {len(files)}")
+    if len(files) != 28:
+        raise RuntimeError(f"Expected 28 pinned overlay files, got {len(files)}")
     for path in files:
         dest = root / path.relative_to(source)
+        if path.relative_to(source).parts[:2] == ("providers", "frontier_native_group"):
+            dest.parent.mkdir(parents=True, exist_ok=True)
         if not dest.parent.is_dir():
             raise RuntimeError(f"Missing package directory {dest.parent}")
         shutil.copyfile(path, dest)

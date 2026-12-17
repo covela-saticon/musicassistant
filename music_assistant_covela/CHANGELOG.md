@@ -1,3 +1,10 @@
+# 2.10.16.4 (native group hardware probe)
+
+- Optional Frontier Native Group (Test) provider for read-only inspection of native UNDOK groups. Manually compare server/client title, text, artist, album, duration, position and cover availability.
+- Existing DLNA renderer of the native group server remains the playback target; no new audio path, group creation or simulated group player in this stage.
+- No changes to existing Universal Group, Spotify Connect, gapless, metadata transport, forced content length, sample formats, database schema, app slug or privileges.
+- Hardware validation pending. Keep the 2.10.16.3 app backup before updating.
+
 # 2.10.16.3
 
 - App name: Music Assistant. Description: Custom-Anpassungen für Frontier-Boxen.

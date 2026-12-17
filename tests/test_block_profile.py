@@ -30,4 +30,4 @@ class BlockProfileTests(unittest.TestCase):
         self.assertFalse(is_frontier_identity(*renderer_identity(SimpleNamespace(device=None))))
 
     def test_default_profile_keys(self):
-        self.assertEqual(len(FIXED_PROFILE_KEYS), 5)
+        self.assertEqual(len(PROFILE_DEFAULTS), 5)

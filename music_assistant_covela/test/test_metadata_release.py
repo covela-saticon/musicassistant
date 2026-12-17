@@ -64,3 +64,29 @@ gapless.media = source
 snap = gapless._source_media(metadata)
 assert snap.duration == 240 and snap.stream_duration == 210 and snap.elapsed_time == 30
 print("PASS: known durations, position, display fields, live/track flags and gapless snapshots.")
+
+# The original UNDOK profile identifies finite songs as musicTrack, even where
+# we continue to use our existing streaming flags and HTTP resource.
+old_item = xml(snapshot).find("d:item", ns)
+new_item = xml(snapshot, frontier_single_track=True).find("d:item", ns)
+assert new_item.find("upnp:class", ns).text == "object.item.audioItem.musicTrack"
+assert new_item.find("upnp:artist", ns).get("role") == "Performer"
+assert new_item.find("upnp:artist", ns).text == old_item.find("upnp:artist", ns).text
+assert new_item.find("d:res", ns).attrib == old_item.find("d:res", ns).attrib
+assert new_item.find("d:res", ns).text == old_item.find("d:res", ns).text
+assert xml(radio, frontier_single_track=True).find("d:item/upnp:class", ns).text == "object.item.audioItem.audioBroadcast"
+assert xml(source, frontier_single_track=True).find("d:item/upnp:class", ns).text == "object.item.audioItem.audioBroadcast"
+assert xml(base, frontier_single_track=True).find("d:item/d:res", ns).attrib == xml(base).find("d:item/d:res", ns).attrib
+assert xml(snapshot, live_track_id="segment", frontier_single_track=True).find("d:item/d:res", ns).attrib == xml(snapshot, live_track_id="segment").find("d:item/d:res", ns).attrib
+
+from music_assistant.providers.dlna.player import DLNAPlayer
+renderer = MagicMock()
+renderer._frontier_power_client = object()
+renderer.protocol_parent_id = "player"
+renderer.player_id = "dlna"
+assert DLNAPlayer._use_frontier_single_track_metadata(renderer, snapshot)
+assert not DLNAPlayer._use_frontier_single_track_metadata(renderer, replace(snapshot, source_id="ugp-group"))
+assert not DLNAPlayer._use_frontier_single_track_metadata(renderer, replace(snapshot, custom_data={"ugp_player_id": "group"}))
+renderer._frontier_power_client = None
+assert not DLNAPlayer._use_frontier_single_track_metadata(renderer, snapshot)
+print("PASS: UNDOK-style single Frontier song metadata without transport or group changes.")

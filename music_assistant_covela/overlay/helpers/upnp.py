@@ -169,6 +169,7 @@ def create_didl_metadata(
     include_stream_metadata: bool = False,
     live_track_id: str | None = None,
     unicode_text: bool = False,
+    frontier_single_track: bool = False,
 ) -> str:
     """Create DIDL metadata string from url and PlayerMedia."""
     uri = url or media.uri
@@ -232,15 +233,29 @@ def create_didl_metadata(
         # Use streaming-optimized DLNA flags to prevent buffering
         artist = escape_text(media.artist) if include_stream_metadata and media.artist else ""
         album = escape_text(media.album) if include_stream_metadata and media.album else ""
+        album_field = f"<upnp:album>{album}</upnp:album>" if album else ""
+        # Match UNDOK's musicTrack description for a known song on an individual
+        # Frontier renderer, not its HTTP transport. Live radio stays audioBroadcast.
+        seconds = int(media.stream_duration or media.duration or 0)
+        known_frontier_track = (
+            frontier_single_track
+            and include_stream_metadata
+            and media.media_type in (MediaType.AUDIO_SOURCE, MediaType.FLOW_STREAM)
+            and seconds > 0
+            and bool(media.title)
+        )
+        role = ' role="Performer"' if known_frontier_track else ""
         artist_fields = (
-            f"<dc:creator>{artist}</dc:creator><upnp:artist>{artist}</upnp:artist>"
+            f"<dc:creator>{artist}</dc:creator><upnp:artist{role}>{artist}</upnp:artist>"
             if artist
             else ""
         )
-        album_field = f"<upnp:album>{album}</upnp:album>" if album else ""
+        item_class = (
+            "object.item.audioItem.musicTrack" if known_frontier_track
+            else "object.item.audioItem.audioBroadcast"
+        )
         # Advertise known current-track duration, not a byte length or a new
         # transport mode. Omit it for genuinely duration-less streams.
-        seconds = int(media.stream_duration or media.duration or 0)
         duration_attr = (
             f' duration="{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"'
             if include_stream_metadata and seconds > 0
@@ -254,7 +269,7 @@ def create_didl_metadata(
             f"<upnp:albumArtURI>{escape_metadata(image_url)}</upnp:albumArtURI>"
             f"<dc:queueItemId>{escape_metadata(uri)}</dc:queueItemId>"
             f"<dc:description>Music Assistant</dc:description>"
-            "<upnp:class>object.item.audioItem.audioBroadcast</upnp:class>"
+            f"<upnp:class>{item_class}</upnp:class>"
             f'<res{duration_attr} protocolInfo="http-get:*:{mime_type}:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000">{escape_metadata(uri)}</res>'
             "</item>"
             "</DIDL-Lite>"

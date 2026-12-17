@@ -330,6 +330,16 @@ class DLNAPlayer(Player):
         super().on_protocol_parent_updated(protocol_parent, changed_values)
         self._check_audio_source_metadata()
 
+    def _use_frontier_single_track_metadata(self, media: PlayerMedia) -> bool:
+        """Only opt in for a known Frontier renderer playing its own source."""
+        return (
+            self._frontier_power_client is not None
+            and media.source_id is not None
+            and media.source_id == (self.protocol_parent_id or self.player_id)
+            and media.media_type in (MediaType.AUDIO_SOURCE, MediaType.FLOW_STREAM)
+            and not (media.custom_data or {}).get("ugp_player_id")
+        )
+
     # COMMANDS
     @catch_request_errors
     async def stop(self) -> None:
@@ -376,6 +386,7 @@ class DLNAPlayer(Player):
             include_stream_metadata=True,
             unicode_text=True,
             live_track_id=gapless.first.item_id if gapless else None,
+            frontier_single_track=self._use_frontier_single_track_metadata(media),
         )
         title = display_title(metadata, combine_artist) or media.uri
         self.logger.debug(
@@ -429,6 +440,7 @@ class DLNAPlayer(Player):
             combine_artist=combine_artist,
             include_stream_metadata=True,
             unicode_text=True,
+            frontier_single_track=self._use_frontier_single_track_metadata(media),
         )
         title = display_title(metadata, combine_artist) or media.uri
         try:

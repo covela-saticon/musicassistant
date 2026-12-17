@@ -1,7 +1,7 @@
 # The official stable base corresponds to source commit 6a730449f3b740f506fd8577c326f92f4dddcf1c.
 FROM ghcr.io/music-assistant/server:2.10.16@sha256:438e425a7490754c6319e7fbacbbd409680922e22a10a991c6b4425101f9c3f6
 
-ARG COVELA_VERSION=2.10.16.3
+ARG COVELA_VERSION=2.10.16.5
 LABEL io.hass.version="${COVELA_VERSION}" \
       io.hass.name="Music Assistant" \
       io.hass.description="Custom-Anpassungen für Frontier-Boxen" \

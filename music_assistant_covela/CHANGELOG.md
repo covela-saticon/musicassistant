@@ -1,3 +1,10 @@
+# 2.10.16.5
+
+- Individual Frontier renderers: describe known songs from audio sources or single-player flow streams as DIDL musicTrack, with a Performer artist role, following the original UNDOK metadata structure.
+- Existing regular track metadata, radio, unknown durations, group output and gapless metadata paths remain unchanged. Preserve resource duration, URL, protocolInfo, HTTP content length and codec, and send no additional transport commands.
+- Hardware validation pending. Same pinned MA 2.10.16 base, same app slug and database schema.
+- 2.10.16.4 was reserved for a deferred native group experiment and was not offered as an app update.
+
 # 2.10.16.3
 
 - App name: Music Assistant. Description: Custom-Anpassungen für Frontier-Boxen.

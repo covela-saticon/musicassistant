@@ -1,16 +1,16 @@
-name: Build Frontier Modules DEV (2.11 RC10)
+name: Build Covela1 (MA 2.11.0)
 
 on:
   push:
     branches:
-      - covela-frontier-modules-dev
+      - covela1-2.11
 
 permissions:
   contents: read
   packages: write
 
 concurrency:
-  group: frontier-modules-dev
+  group: covela1-2.11
   cancel-in-progress: false
 
 jobs:
@@ -30,8 +30,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="$(cat music_assistant_frontier_modules_dev/release-version)"
-          [[ "$VERSION" =~ ^2\.11\.0rc10-frontier\.modules\.[0-9]+$ ]]
+          VERSION="$(cat music_assistant_covela1/release-version)"
+          [[ "$VERSION" =~ ^2\.11\.0-covela1\.[0-9]+$ ]]
           IMAGE="ghcr.io/covela-saticon/music-assistant-covela:$VERSION"
           if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
             echo "Version already exists; choose a fresh development version."
@@ -43,7 +43,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: music_assistant_frontier_modules_dev/Dockerfile
+          file: music_assistant_covela1/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false

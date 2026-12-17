@@ -12,6 +12,7 @@ from music_assistant_models.enums import ConfigEntryType, PlaybackState
 from music_assistant.models.player_provider import PlayerProvider
 
 from .fsapi import DEFAULT_PIN, FrontierPowerClient, FrontierPowerError, validate_pin
+from .profile_actions import BlockProfileMixin
 from .protocol import FrontierControlProtocol, frontier_protocol_id
 
 CONF_NATIVE_POWER = "native_power"
@@ -29,7 +30,7 @@ def valid_pin(value: object) -> bool:
     return True
 
 
-class FrontierProvider(PlayerProvider):
+class FrontierProvider(BlockProfileMixin, PlayerProvider):
     """An independent provider using the MA 2.11 protocol registration API."""
 
     async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
@@ -50,6 +51,13 @@ class FrontierProvider(PlayerProvider):
                 default_value=DEFAULT_PIN,
                 validate=valid_pin,
             ),
+            ConfigEntry(key="extended_metadata", type=ConfigEntryType.BOOLEAN,
+                        label="Forward available track metadata", default_value=True),
+            ConfigEntry(key="combine_artist_title", type=ConfigEntryType.BOOLEAN,
+                        label="Combine artist and title on receiver display", default_value=True),
+            ConfigEntry(key="force_flac24", type=ConfigEntryType.BOOLEAN,
+                        label="24-bit FLAC on compatible Block receivers", default_value=True),
+            *(await self.profile_config_entries()),
         )
 
     async def handle_async_init(self) -> None:

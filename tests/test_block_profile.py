@@ -1,7 +1,7 @@
 """Regression tests for the portable Block profile selection."""
 
 import unittest
-from frontier_block_profile.profile import (
+from music_assistant.providers.frontier_silicon.profile import (
     APPLY_ALL, APPLY_FLAC, APPLY_RADIO, APPLY_PAUSE, add_protocol_prefix,
     is_validated_block, profile_values,
 )

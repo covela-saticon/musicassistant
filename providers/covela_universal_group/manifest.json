@@ -1,0 +1,15 @@
+{
+  "type": "player",
+  "domain": "covela_universal_group",
+  "stage": "experimental",
+  "name": "Covela Universal Group Player",
+  "description": "Independent Universal Group with Covela metadata forwarding.",
+  "codeowners": [
+    "@covela-saticon"
+  ],
+  "requirements": [],
+  "documentation": "https://music-assistant.io/faq/groups/",
+  "multi_instance": false,
+  "builtin": false,
+  "icon": "speaker-multiple"
+}

@@ -1,0 +1,22 @@
+[
+  {
+    "path": "providers/dlna/player.py",
+    "old": "from music_assistant.helpers.upnp import create_didl_metadata",
+    "new": "from music_assistant.providers.frontier_silicon.playback import renderer_metadata"
+  },
+  {
+    "path": "providers/dlna/player.py",
+    "old": "        didl_metadata = create_didl_metadata(media, url, serves_as_file)\n        title = media.title or media.uri",
+    "new": "        didl_metadata, title = renderer_metadata(self, media, url, serves_as_file)"
+  },
+  {
+    "path": "providers/dlna/player.py",
+    "old": "        didl_metadata = create_didl_metadata(\n            media, url, self.mass.streams.stream_url_serves_as_file(url)\n        )\n        title = media.title or media.uri",
+    "new": "        didl_metadata, title = renderer_metadata(\n            self, media, url, self.mass.streams.stream_url_serves_as_file(url)\n        )"
+  },
+  {
+    "path": "controllers/streams/audio.py",
+    "old": "            output_bit_depth = min(output_bit_depth, source_container_bit_depth)\n        if output_format_str == \"pcm\":",
+    "new": "            output_bit_depth = min(output_bit_depth, source_container_bit_depth)\n        from music_assistant.providers.frontier_silicon.playback import force_flac24\n\n        if force_flac24(player, content_type, bit_depths_for_rate):\n            output_bit_depth = 24\n        if output_format_str == \"pcm\":"
+  }
+]

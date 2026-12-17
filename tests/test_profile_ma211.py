@@ -10,8 +10,8 @@ from music_assistant.models.player_provider import PlayerProvider
 from music_assistant_models.config_entries import ConfigEntry, ConfigValueOption
 from music_assistant_models.enums import ConfigEntryType, PlaybackState
 
-from frontier_block_profile.profile import APPLY_RADIO
-from frontier_block_profile.provider import BlockProfileProvider, eligible
+from music_assistant.providers.frontier_silicon.profile import APPLY_RADIO
+from music_assistant.providers.frontier_silicon.profile_actions import BlockProfileMixin, eligible
 
 
 def renderer():
@@ -28,17 +28,6 @@ def renderer():
 
 
 class ProfileTests(unittest.IsolatedAsyncioTestCase):
-    async def test_loader_recognizes_both_manifests(self):
-        mass = Mock(dev_mode=True, dev_providers_paths=("/opt/covela-providers",))
-        mass.get_provider_manifests.return_value = []
-        store = SimpleNamespace(state=SimpleNamespace(installed={}))
-        loader = ProviderLoader(mass, logging.getLogger("test"), store, Mock(), {})
-        manifests = await loader.dev_providers()
-        self.assertEqual(
-            {manifest.domain for manifest in manifests.values()},
-            {"frontier_silicon", "frontier_block_profile"},
-        )
-
     def test_idle_only(self):
         r = renderer()
         self.assertTrue(eligible(r))
@@ -63,10 +52,10 @@ class ProfileTests(unittest.IsolatedAsyncioTestCase):
         )
         mass.config.get_player_config = AsyncMock(return_value=SimpleNamespace(values={key: entry}))
         mass.config.save_player_config = AsyncMock()
-        provider = object.__new__(BlockProfileProvider)
+        provider = object.__new__(BlockProfileMixin)
         provider.mass = mass
         provider.logger = logging.getLogger("test")
-        entries = await provider.get_config_entries()
+        entries = await provider.profile_config_entries()
         self.assertEqual(len(entries), 4)
         result = await provider.handle_config_action(APPLY_RADIO)
         self.assertIn("1 Block renderer", result.message)
@@ -79,7 +68,7 @@ class ProfileTests(unittest.IsolatedAsyncioTestCase):
         mass.get_provider.return_value = dlna
         mass.config.get_player_config = AsyncMock(return_value=SimpleNamespace(values={}))
         mass.config.save_player_config = AsyncMock()
-        provider = object.__new__(BlockProfileProvider)
+        provider = object.__new__(BlockProfileMixin)
         provider.mass = mass
         provider.logger = logging.getLogger("test")
         await provider.handle_config_action(APPLY_RADIO)

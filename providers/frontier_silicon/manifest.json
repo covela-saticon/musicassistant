@@ -2,7 +2,7 @@
   "type": "player",
   "domain": "frontier_silicon",
   "name": "Frontier Silicon",
-  "description": "Native Frontier Silicon power control over FSAPI, with official DLNA playback. Development module.",
+  "description": "Central Frontier Silicon controls and playback settings for verified devices.",
   "stage": "experimental",
   "codeowners": [
     "@covela-saticon"

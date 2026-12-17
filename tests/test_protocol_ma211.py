@@ -8,9 +8,9 @@ from music_assistant_models.enums import PlayerFeature, ProtocolRole
 from music_assistant_models.errors import PlayerCommandFailed
 from music_assistant.models.player_protocol import PlayerProtocol
 
-from frontier_silicon.fsapi import FrontierPowerError
-from frontier_silicon.protocol import FrontierControlProtocol, frontier_protocol_id
-from frontier_silicon.provider import FrontierProvider, valid_pin
+from music_assistant.providers.frontier_silicon.fsapi import FrontierPowerError
+from music_assistant.providers.frontier_silicon.protocol import FrontierControlProtocol, frontier_protocol_id
+from music_assistant.providers.frontier_silicon.provider import FrontierProvider, valid_pin
 
 
 class ProtocolTests(unittest.IsolatedAsyncioTestCase):

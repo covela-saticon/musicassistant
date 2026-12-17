@@ -45,10 +45,10 @@ def _entry_accepts(entry, value) -> bool:
     return all(item in allowed for item in value) if isinstance(value, list) else value in allowed
 
 
-class BlockProfileProvider(PlayerProvider):
+class BlockProfileMixin:
     """No audio transport or background override: use the public player config API."""
 
-    async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
+    async def profile_config_entries(self) -> tuple[ConfigEntry, ...]:
         """Offer explicit per-setting actions only."""
         return tuple(
             ConfigEntry(

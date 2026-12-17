@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from frontier_silicon.fsapi import (
+from music_assistant.providers.frontier_silicon.fsapi import (
     FrontierPowerClient, FrontierPowerError, parse_response, validate_ip, validate_pin,
 )
 
@@ -73,7 +73,7 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
     async def test_wake_requires_confirmation_and_only_one_set(self):
         client = FrontierPowerClient(Mock(), "192.168.7.31", "1234")
         client._request = AsyncMock(side_effect=[None, False, FrontierPowerError(), True])
-        with patch("frontier_silicon.fsapi.asyncio.sleep", new=AsyncMock()):
+        with patch("music_assistant.providers.frontier_silicon.fsapi.asyncio.sleep", new=AsyncMock()):
             self.assertTrue(await client.set_power(True))
         self.assertEqual(client._request.await_args_list[0].args, (True,))
         self.assertTrue(all(not call.args for call in client._request.await_args_list[1:]))
@@ -81,7 +81,7 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
     async def test_standby_unconfirmed_is_not_off(self):
         client = FrontierPowerClient(Mock(), "192.168.7.31", "1234")
         client._request = AsyncMock(side_effect=[None] + [FrontierPowerError()] * 5)
-        with patch("frontier_silicon.fsapi.asyncio.sleep", new=AsyncMock()):
+        with patch("music_assistant.providers.frontier_silicon.fsapi.asyncio.sleep", new=AsyncMock()):
             with self.assertRaises(FrontierPowerError):
                 await client.set_power(False)
         self.assertEqual(client._request.await_count, 6)
@@ -89,7 +89,7 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
     async def test_standby_confirmed(self):
         client = FrontierPowerClient(Mock(), "192.168.7.31", "1234")
         client._request = AsyncMock(side_effect=[None, False])
-        with patch("frontier_silicon.fsapi.asyncio.sleep", new=AsyncMock()):
+        with patch("music_assistant.providers.frontier_silicon.fsapi.asyncio.sleep", new=AsyncMock()):
             self.assertIs(await client.set_power(False), False)
 
     async def test_request_constraints(self):

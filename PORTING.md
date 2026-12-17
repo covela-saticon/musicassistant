@@ -1,26 +1,72 @@
-# MA 2.11 RC10 — porting ledger
+# Porting and regression record
 
-Status: two independent modules and separate DEV packaging. No claims of feature parity. The old Covela profile requires core extensions from 2.10.16, so replacing or monkey-patching core is expressly excluded.
+## Provenance
+- Official server 2.11.0: dd04057ff91fbfa138bbf52853fe99013a82f65e
+- Last known-good Meta Test overlay: ca53b6587291f59f3af6cc9023c528b82311f888
+- Exact historical overlay base: 6a730449f3b740f506fd8577c326f92f4dddcf1c
+- Previous Frontier module experiment: a2611341eb2f65be31deaefc303b3ce43635e303
 
-| Requested capability | Confirmed MA 2.11 code / decision |
+MA 2.11 splits control and output into PlayerProtocol. A wholesale 2.10 overlay
+would replace incompatible server functionality, so each behavior needs a
+small port and a regression test.
+
+## Parity matrix (2.11.0-covela1.1 development milestone)
+
+| Feature | Status |
 | --- | --- |
-| Frontier discovery, individual power, standby/wake | Implemented as independent CONTROL PlayerProtocol using controller register, device identity matching and FSAPI; validated device manufacturer/BlockC/firmware, RFC1918 IPv4, central PIN, confirmed GET after SET, unknown on error and address revalidation. Initial idle renderer must be found by DLNA. Real hardware verification pending. |
-| Physical group power (all on, any off) | Not ported. Official Universal Group represents session/fake power and has member wake logic. External PlayerControl is selectable but PowerMixin skips an OFF command when reported group power is already false, so it cannot reliably switch remaining members off in a mixed state. A separate complete group protocol or a public aggregate-power contract is needed. Unknown must not be interpreted as physical off. |
-| Artist/title, Unicode, artwork (Tidal, Spotify Connect, group) | Official DLNA owns SetAVTransportURI, SetNextAVTransportURI and DIDL creation; 2.11 ignores transient non-UTF-8 SOAP failures. A CONTROL protocol cannot safely change the renderer's outgoing metadata. Independent AUDIO protocol or supported metadata transform interface needed. No firmware experiment. |
-| Gapless source/group | Standard DLNA enqueue-next and playback method are present; the legacy per-track live segmented FLAC source/group handoff depends on the old stream controller and private group internals. No safe supported integration point was verified; not ported. |
-| Forced length | PlayerProtocol.requires_content_length exists, but is a trait of the actual rendering protocol. The existing official DLNA protocol does not opt in. A control protocol cannot change this safely; not ported. |
-| Pause-as-stop | Official DLNA constants/player expose replace_pause_with_stop and stops_on_pause. Separate Block Audio Profile can deliberately apply the native setting on a verified idle Block via the normal player config API; no patched provider. Hardware release test pending. |
-| Radio MP3 | Official PlayerProtocol.output_codec_for and _radio_codec have independent radio quality setting. For DLNA choose compressed (= MP3); optional separate Block Audio Profile action applies this centrally once via normal config save. Tidal uses separate playback quality; no continuous override. |
-| Dynamic FLAC 24-bit / 44.1 & 48 kHz; source codec selection | Official playback quality / playable formats and sample-rate pair settings can constrain a DLNA renderer. Optional Block Audio Profile action sets lossless compressed (music/live) with 44.1/24 + 48/24); test in DEV. Final output_codec_for does not expose a source-aware selection for every track; native MP3/AAC/FLAC per source and forced group 24-bit are not equivalent, not ported. |
-| Universal Player / UGP | MA 2.11 has unified Player + protocols and official Universal Group. No separate old Universal Player copy. UGP advertises 44.1 kHz/16-bit pivot, member-specific codecs; our dynamic identical stream/group variant is not ported. |
-| Safe queue transfers | Official PlayerQueueController.transfer_queue uses playback locks, preserves items/settings/position and prepares target, hands over and stops/clears source. Use it unchanged; single/group and reverse cases need regression on real DEV. |
-| Tidal release | Official MusicProvider enforces stream slots; Streams audio releases unneeded sources, takes over slots with a time budget. No weakening of limits. Confirm STOP/pause of Block and reuse in DEV with actual Tidal; not a new patch. |
-| Spotify Connect session management | Official provider includes deferred release/claim/session teardown. Use unchanged. Tidal→Connect→Tidal and player/group switch must be tested; no external hook established to replace its ownership logic. |
+| Native device power via FSAPI | Ported from previous module; hardware test pending |
+| Central Frontier configuration | One provider; explicit profile actions for validated Block, no per-device initial clicking; idle/available/powered guards; new arrivals need profile action again |
+| 24-bit FLAC | Scoped hook for validated Block and supported rate/bit-depth pair; audio test pending |
+| Metadata initial and enqueued tracks | Title/artist/album/art/duration when known; renderer scope; no new UPnP command or HTTP transport flags |
+| Initial group metadata | Independent group domain, forwards available snapshot; actual receiver behavior not guaranteed |
+| Spotify Connect changing metadata/segmented gapless | Not ported; requires 2.11 live session and queue event adaptation |
+| Group gapless and early next title preparation | Not ported; do not assume equivalence to known-good 2.10 |
+| Group dynamic common codec and source sample rate | Not ported; currently official 2.11 group format/pacing |
+| Group native power aggregation | Not ported; currently official group behavior |
+| Queue switching, release Tidal stream, Spotify session cleanup | Custom 2.10 behavior not ported; verify upstream behavior and port only missing differences |
+| Radio output MP3, pause = stop | Central explicit official config actions; verify radio independent of music |
+| Complete 2.10 HTTP length/profile behavior | Not ported; official 2.11 transport kept intact |
 
-## Source references in this repository
+Duration for a continuous stream is a display hint, not content length. Some
+receivers may stop at it; this experimental metadata path must be tested before
+promotion. Unknown length is omitted. Disable extended metadata centrally if
+needed. No source stream is opened just to fetch metadata.
 
-Official baseline [a029e617](https://github.com/covela-saticon/musicassistant/tree/a029e617c4970786f01d70e18039436200fb442c): `models/player_protocol.py`, `providers/dlna/player.py`, `providers/dlna/constants.py`, `controllers/players/power.py`, `providers/universal_group/player.py`, `controllers/player_queues/controller.py`, `controllers/streams/audio.py`, `models/music_provider.py`, `providers/spotify_connect/provider.py`, `controllers/community_catalog/loader.py` (all paths under music_assistant/).
+The initial group uses the official group audio implementation underneath and
+does not claim synchronized or bit-identical output. Existing app, original
+group provider and their settings are left unchanged.
 
-Legacy feature branch [8a661a56](https://github.com/covela-saticon/musicassistant/tree/8a661a5637877e517e2ddf3311e4f2acb63ff544): Frontier provider applies per-player/group output overrides via old core methods; `controllers/streams/output_policy.py` resolves source formats; `providers/dlna/gapless_source.py` uses stream-session internals. The stable [98c3bda7](https://github.com/covela-saticon/musicassistant/commit/98c3bda7c1e3d77de5c53c044b9281aa4a5ebf46) aggregate group change edits player model/controller and UGP directly.
+## Upgrade procedure
+1. Freeze known-good app source and image tag; record exact upstream release
+   revision in Dockerfile and this document.
+2. Compare the next upstream release against the pinned source meeting points:
+   DLNA play/enqueue, stream audio format, PlayerProtocol, live sessions and
+   UniversalGroupPlayer. Review each old/new context in patches/edits.json.
+3. Run install.py against a clean copy of the exact release; abort on mismatch
+   or provider domain collision. Never overwrite whole upstream modules.
+4. Update version, release-version, base image, revision check; run full tests
+   on both image architectures, publish unique tag only on success.
+5. Install separately with a backup. Stop other MA apps first, configure DLNA,
+   Frontier Silicon and Covela Universal Group. No automatic migration or
+   sharing of databases. Profile actions write official player config only.
+6. Verify all parity rows below on hardware. Record actual outcome per source
+   and per player. Promote only after complete acceptance; keep previous
+   image and backup for immediate rollback.
 
-Neither the official loader nor a community provider is a public contract to modify another provider or runtime core. Future implementation must use independent protocols/providers or actual supported extension points.
+## Hardware acceptance tests (not yet run)
+- Block VR-120 and BlockC individual Tidal/NFS 16-bit and 24-bit FLAC: actual
+  wire codec/bit depth, cover, title, artist, album, duration and seek remainder.
+- Album Dark Side of the Moon: uninterrupted transition, flow disabled and
+  optional early preparation toggled, single and group, no buffering artifacts.
+- Spotify Connect: select, consecutive tracks, skip and seek, duration/metadata
+  changes; switch to Tidal and back without restarting provider.
+- Radio Cosmo MP3 and AAC station: MP3 output when selected, title and unknown
+  duration; Tidal afterward still lossless.
+- Group on/off for all on, mixed, all off and unreachable members; individual
+  control after group stop; original group behavior unaffected.
+- Compare network requests and audio to Meta Test before any change in
+  DLNA flags, transfer profile, stream segmentation or length semantics.
+
+## Rollback
+Stop Covela1; restart the unchanged prior app. Do not copy a newer database back
+into the old instance. Remove the Covela1 repository only if desired.

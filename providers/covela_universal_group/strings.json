@@ -1,7 +1,7 @@
 {
   "config_entries": {
     "ugp_note": {
-      "label": "Covela-Gruppe: Radio als MP3, verlustfreie Musik als FLAC 24 Bit. Unterschiedliche Systeme sind nicht zwingend synchron."
+      "label": "Covela-Gruppe: Ausgabe folgt den Einstellungen der Mitglieder. Frontier-Standard: Radio als MP3, verlustfreie Musik als FLAC 24 Bit."
     },
     "group_members": {
       "label": "Gruppenmitglieder",

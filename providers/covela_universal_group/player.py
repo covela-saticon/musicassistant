@@ -21,10 +21,11 @@ from music_assistant.models.player import PlayerMedia
 from music_assistant.models.player_protocol import PlayableFormat
 from music_assistant.providers.universal_group.constants import UGP_SAMPLE_RATE
 from music_assistant.providers.universal_group.ugp_stream import UGPStream
-from music_assistant.providers.frontier_silicon.output_policy import source_codec, source_details, supports_stream
+from music_assistant.providers.frontier_silicon.output_policy import source_codec, source_details, supports_stream, group_member_codec
 
 from music_assistant.providers.universal_group.player import UniversalGroupPlayer
 from music_assistant.providers.frontier_silicon.metadata import resolve_playback_metadata
+from music_assistant.providers.frontier_silicon.playback import frontier_provider
 
 
 class CovelaUniversalGroupPlayer(UniversalGroupPlayer):
@@ -39,7 +40,7 @@ class CovelaUniversalGroupPlayer(UniversalGroupPlayer):
     async def get_config_entries(self):
         entries = await super().get_config_entries()
         labels = {
-            "ugp_note": "Covela-Gruppe: Radio als MP3, verlustfreie Musik als FLAC 24 Bit, Pause als Stopp. Bei inkompatiblen Mitgliedern bleibt der sichere Standard aktiv.",
+            "ugp_note": "Covela-Gruppe: Die Ausgabe folgt den Einstellungen der Mitglieder. Frontier-Standard: Radio als MP3, verlustfreie Musik als FLAC 24 Bit.",
             "group_members": "Gruppenmitglieder",
             "dynamic_members": "Dynamische Gruppenmitglieder erlauben",
         }
@@ -105,20 +106,28 @@ class CovelaUniversalGroupPlayer(UniversalGroupPlayer):
             return None
         details = source_details(self.mass, media)
         preferred = source_codec(media.media_type, details, ContentType.FLAC)
+        choices = {group_member_codec(p, media, details, preferred) for p in outputs}
+        if len(choices) != 1:
+            return None
+        preferred = choices.pop()
         source_rate = details.audio_format.sample_rate if details else 44100
-        # Unknown or mixed ecosystems retain official output as a fallback.
-        for codec in dict.fromkeys((preferred, ContentType.MP3 if preferred == ContentType.AAC else preferred)):
+        # Keep a common format only when all members can honor their settings.
+        for codec in (preferred,):
             if not all(supports_stream(p, codec) for p in outputs):
                 continue
             common = set.intersection(*(set(p.get_supported_sample_rates(codec)) for p in outputs))
-            depth = 24 if codec == ContentType.FLAC else 16
-            rates = sorted(rate for rate, bd in common if bd == depth and rate in (44100, 48000))
-            # lossy codecs are internally encoded at 16 bit even on a 24-bit-only profile.
-            if codec != ContentType.FLAC:
-                rates = sorted({rate for rate, _ in common if rate in (44100, 48000)})
-            if rates:
-                rate = max((r for r in rates if r <= source_rate), default=min(rates))
-                return AudioFormat(content_type=codec, sample_rate=rate, bit_depth=depth, channels=2)
+            if codec.is_lossless():
+                # Prefer the highest common depth at the selected rate.
+                rates = sorted({rate for rate, _ in common})
+                if rates:
+                    rate = max((r for r in rates if r <= source_rate), default=min(rates))
+                    depth = max(bd for sr, bd in common if sr == rate)
+                    return AudioFormat(content_type=codec, sample_rate=rate, bit_depth=depth, channels=2)
+            else:
+                rates = sorted({min(rate, 48000) for rate, _ in common if rate <= 48000})
+                if rates:
+                    rate = max((r for r in rates if r <= source_rate), default=min(rates))
+                    return AudioFormat(content_type=codec, sample_rate=rate, bit_depth=16, channels=2)
         return None
 
     def get_session_output_format(self):
@@ -126,10 +135,17 @@ class CovelaUniversalGroupPlayer(UniversalGroupPlayer):
 
     def get_shared_stream_url(self, media, protocol):
         default = super().get_shared_stream_url(media, protocol)
-        if not default or not self._session_output:
+        if not default:
             return default
         output = self._session_output
-        if not supports_stream(protocol, output.content_type):
+        if frontier_provider(protocol) and self._attr_current_media:
+            details = source_details(self.mass, self._attr_current_media)
+            preferred = group_member_codec(protocol, self._attr_current_media, details, protocol.output_codec)
+            if not output or output.content_type != preferred:
+                if supports_stream(protocol, preferred):
+                    return urlparse(default)._replace(path=f"/ugp/{self.protocol_id}.{preferred.value}").geturl()
+                return default
+        if not output or not supports_stream(protocol, output.content_type):
             return default
         pairs = protocol.get_supported_sample_rates(output.content_type)
         if not any(rate == output.sample_rate and (depth == output.bit_depth or

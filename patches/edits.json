@@ -111,32 +111,37 @@
   },
   {
     "path": "providers/dlna/player.py",
-    "old": "    @property\n    def stops_on_pause(self) -> bool:",
-    "new": "    @property\n    def declares_supported_sample_rates(self) -> bool:\n        from music_assistant.providers.frontier_silicon.playback import frontier_provider\n        return bool(frontier_provider(self)) or super().declares_supported_sample_rates\n\n    @property\n    def playable_formats(self):\n        from music_assistant.providers.frontier_silicon.playback import frontier_provider\n        from music_assistant.models.player_protocol import PlayableFormat\n        from music_assistant_models.enums import ContentType\n        if not frontier_provider(self):\n            return super().playable_formats\n        codecs = [ContentType.FLAC, ContentType.WAV]\n        formats = [PlayableFormat(codec, (44100, 48000), (24,)) for codec in codecs]\n        formats.append(PlayableFormat(ContentType.MP3, (44100, 48000), (16,)))\n        if any(mime in self.listed_formats for mime in (\"audio/aac\", \"audio/aacp\", \"audio/x-aac\")):\n            formats.append(PlayableFormat(ContentType.AAC, (44100, 48000), (16,)))\n        return formats\n\n    @property\n    def stops_on_pause(self) -> bool:"
+    "old": "        return PlaybackQuality.LOSSLESS_UNCOMPRESSED\n\n    @property\n    def stops_on_pause",
+    "new": "        from music_assistant.providers.frontier_silicon.playback import frontier_provider\n        if frontier_provider(self):\n            return PlaybackQuality.LOSSLESS_COMPRESSED\n        return PlaybackQuality.LOSSLESS_UNCOMPRESSED\n\n    @property\n    def playable_formats(self):\n        from music_assistant.providers.frontier_silicon.playback import frontier_provider\n        from music_assistant.models.player_protocol import PlayableFormat\n        from music_assistant_models.enums import ContentType\n        formats = super().playable_formats\n        if frontier_provider(self) and any(\n            mime in self.listed_formats for mime in (\"audio/aac\", \"audio/aacp\", \"audio/x-aac\")\n        ):\n            formats += [PlayableFormat(ContentType.AAC, fmt.sample_rates, fmt.bit_depths)\n                        for fmt in formats if fmt.codec == ContentType.MP3]\n        return formats\n\n    @property\n    def stops_on_pause"
   },
   {
     "path": "providers/dlna/player.py",
-    "old": "        # having the Stop action suffices: stop() gets through with stale transport actions too\n        return (",
-    "new": "        # having the Stop action suffices: stop() gets through with stale transport actions too\n        from music_assistant.providers.frontier_silicon.playback import frontier_provider\n        if frontier_provider(self) and self.device is not None and self.device.has_stop:\n            return True\n        return ("
+    "old": "        # having the Stop action suffices: stop() gets through with stale transport actions too\n        return (\n            self.device is not None\n            and self.device.has_stop\n            and self.get_config_value(\"replace_pause_with_stop\", return_type=bool)\n        )",
+    "new": "        # having the Stop action suffices: stop() gets through with stale transport actions too\n        from music_assistant.providers.frontier_silicon.playback import profile_value\n        return (\n            self.device is not None\n            and self.device.has_stop\n            and profile_value(self, \"replace_pause_with_stop\")\n        )"
   },
   {
     "path": "models/player_protocol.py",
-    "old": "        \"\"\"Return the codec the player is streamed in, from its playback quality setting.\"\"\"\n        codecs = self.playback_quality_codecs",
-    "new": "        \"\"\"Return the codec the player is streamed in, from its playback quality setting.\"\"\"\n        from music_assistant.providers.frontier_silicon.playback import frontier_provider\n        if frontier_provider(self):\n            return ContentType.FLAC\n        codecs = self.playback_quality_codecs"
+    "old": "        conf_quality = self._config.get_value(CONF_PLAYBACK_QUALITY)",
+    "new": "        from music_assistant.providers.frontier_silicon.playback import profile_value\n        conf_quality = profile_value(self, CONF_PLAYBACK_QUALITY)"
   },
   {
     "path": "models/player_protocol.py",
-    "old": "        \"\"\"Return the codec the player is streamed a live source in, from its setting for them.\"\"\"\n        codecs = self.live_source_codecs",
-    "new": "        \"\"\"Return the codec the player is streamed a live source in, from its setting for them.\"\"\"\n        from music_assistant.providers.frontier_silicon.playback import frontier_provider\n        if frontier_provider(self):\n            return ContentType.FLAC\n        codecs = self.live_source_codecs"
+    "old": "        choice = self._config.get_value(CONF_LIVE_SOURCE_PLAYBACK_QUALITY)",
+    "new": "        from music_assistant.providers.frontier_silicon.playback import profile_value\n        choice = profile_value(self, CONF_LIVE_SOURCE_PLAYBACK_QUALITY)"
   },
   {
     "path": "models/player_protocol.py",
-    "old": "        codecs = self.playback_quality_codecs\n        choice = self._config.get_value(CONF_RADIO_PLAYBACK_QUALITY)",
-    "new": "        from music_assistant.providers.frontier_silicon.playback import frontier_provider\n        if frontier_provider(self):\n            return ContentType.MP3\n        codecs = self.playback_quality_codecs\n        choice = self._config.get_value(CONF_RADIO_PLAYBACK_QUALITY)"
+    "old": "        choice = self._config.get_value(CONF_RADIO_PLAYBACK_QUALITY)",
+    "new": "        from music_assistant.providers.frontier_silicon.playback import profile_value\n        choice = profile_value(self, CONF_RADIO_PLAYBACK_QUALITY)"
+  },
+  {
+    "path": "models/player_protocol.py",
+    "old": "        if conf := self.config.get_value(CONF_SAMPLE_RATES):",
+    "new": "        from music_assistant.providers.frontier_silicon.playback import profile_value\n        if conf := profile_value(self, CONF_SAMPLE_RATES):"
   },
   {
     "path": "controllers/config/players.py",
     "old": "        entries = [*player_entries, *default_entries]\n        # the sort is stable",
-    "new": "        entries = [*player_entries, *default_entries]\n        from music_assistant.providers.frontier_silicon.playback import frontier_provider\n        from music_assistant.providers.frontier_silicon.profile import FIXED_PROFILE_KEYS\n        if frontier_provider(player):\n            entries = [entry for entry in entries if entry.key not in FIXED_PROFILE_KEYS]\n        # the sort is stable"
+    "new": "        entries = [*player_entries, *default_entries]\n        from music_assistant.providers.frontier_silicon.playback import frontier_provider\n        from music_assistant.providers.frontier_silicon.profile import apply_profile_defaults\n        if frontier_provider(player):\n            entries = apply_profile_defaults(entries)\n        # the sort is stable"
   }
 ]

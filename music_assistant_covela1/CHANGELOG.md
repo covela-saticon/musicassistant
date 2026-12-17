@@ -1,3 +1,9 @@
+# 2.11.0.4
+Restore all regular DLNA playback options. Recognized Frontier devices receive
+editable defaults only: source automatic, FLAC live, MP3 radio, 44.1/48 kHz
+24-bit, and pause-as-stop. Manual selections override defaults including in
+Covela groups. No metadata or gapless transport changes. Hardware validation pending.
+
 # 2.11.0.3
 Packaging-only re-release of Covela2.1. Use a numeric fourth component for
 Home Assistant's AwesomeVersion update comparison. Server base, features,

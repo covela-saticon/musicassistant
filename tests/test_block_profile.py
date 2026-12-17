@@ -2,7 +2,7 @@
 import unittest
 from types import SimpleNamespace
 from music_assistant.providers.frontier_silicon.profile import (
-    is_validated_block, is_frontier_identity, renderer_identity, FIXED_PROFILE_KEYS,
+    is_validated_block, is_frontier_identity, renderer_identity, PROFILE_DEFAULTS,
 )
 
 
@@ -29,5 +29,5 @@ class BlockProfileTests(unittest.TestCase):
         self.assertTrue(is_frontier_identity(*renderer_identity(renderer)))
         self.assertFalse(is_frontier_identity(*renderer_identity(SimpleNamespace(device=None))))
 
-    def test_fixed_profile_keys(self):
+    def test_default_profile_keys(self):
         self.assertEqual(len(FIXED_PROFILE_KEYS), 5)

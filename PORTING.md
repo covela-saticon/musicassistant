@@ -48,7 +48,7 @@ group provider and their settings are left unchanged.
    on both image architectures, publish unique tag only on success.
 5. Install separately with a backup. Stop other MA apps first, configure DLNA,
    Frontier Silicon and Covela Universal Group. No automatic migration or
-   sharing of databases. Fixed profile runs only for recognized Frontier/Block outputs while the extension is enabled; does not rewrite user config.
+   sharing of databases. Editable profile defaults run only for recognized Frontier/Block outputs while the extension is enabled; do not rewrite user config.
 6. Verify all parity rows below on hardware. Record actual outcome per source
    and per player. Promote only after complete acceptance; keep previous
    image and backup for immediate rollback.
@@ -110,3 +110,6 @@ App releases use MA's three-part base version plus a monotonically increasing
 numeric fourth component (e.g. 2.11.0.3). The previous custom suffix
 covela1.2/covela2.1 is not ordered by AwesomeVersion. Keep the display name
 independent and the existing slug unchanged. The running MA base is 2.11.0.
+
+## 2.11.0.4: visible, editable Frontier defaults
+Supersedes the fixed profile above. Keep every standard DLNA config entry and original choice. Default to source automatic (additional choice in regular playback quality), FLAC live, MP3 radio, 44.1/48 kHz 24-bit only and pause-as-stop. Explicit user choices, including False and 16-bit selections, take priority. Covela group respects members' selected formats; differing choices use per-member output. No changes to original universal group or title handoff. Hardware tests required.

@@ -1,6 +1,8 @@
 """Source-aware format selection without opening a second input."""
 from music_assistant_models.enums import ContentType, MediaType
-from music_assistant.providers.frontier_silicon.playback import frontier_provider
+from music_assistant.constants import CONF_PLAYBACK_QUALITY
+from music_assistant.providers.frontier_silicon.playback import frontier_provider, profile_value
+from music_assistant.providers.frontier_silicon.profile import SOURCE_AUTOMATIC
 from music_assistant.models.player_protocol import Delivery
 
 
@@ -43,8 +45,10 @@ def select_renderer_codec(protocol, media, fallback, flow_mode):
     provider = frontier_provider(protocol)
     if not provider:
         return fallback
-    # Keep one format across a continuous queue and don't override a live source's quality.
-    if flow_mode and media.media_type != MediaType.RADIO:
+    # The dedicated radio/live settings and explicit playback quality always win.
+    if media.media_type in (MediaType.RADIO, MediaType.AUDIO_SOURCE):
+        return fallback
+    if flow_mode or profile_value(protocol, CONF_PLAYBACK_QUALITY) != SOURCE_AUTOMATIC:
         return fallback
     desired = source_codec(media.media_type, source_details(protocol.mass, media), fallback)
     if supports_stream(protocol, desired):
@@ -52,3 +56,11 @@ def select_renderer_codec(protocol, media, fallback, flow_mode):
     if desired == ContentType.AAC and supports_stream(protocol, ContentType.MP3):
         return ContentType.MP3
     return fallback
+
+def group_member_codec(protocol, media, details, fallback):
+    """Use the same explicit Frontier setting as individual playback."""
+    if not frontier_provider(protocol):
+        return fallback
+    source_is_lossy = bool(details and not details.audio_format.content_type.is_lossless())
+    configured = protocol.output_codec_for(media.media_type, source_is_lossy)
+    return select_renderer_codec(protocol, media, configured, False)

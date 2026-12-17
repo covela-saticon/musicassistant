@@ -1,13 +1,40 @@
-"""Fixed playback profile, scoped to identified Frontier/Block renderers."""
+"""Editable default playback profile, scoped to identified Frontier/Block renderers."""
 
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 
-FIXED_PROFILE_KEYS = frozenset({
-    "playback_quality", "live_source_playback_quality",
-    "radio_playback_quality", "sample_rates", "replace_pause_with_stop",
-})
+from music_assistant.constants import (
+    CONF_PLAYBACK_QUALITY, CONF_LIVE_SOURCE_PLAYBACK_QUALITY,
+    CONF_RADIO_PLAYBACK_QUALITY, CONF_SAMPLE_RATES, PlaybackQuality,
+)
+from music_assistant_models.config_entries import ConfigValueOption, MULTI_VALUE_SPLITTER
+
+SOURCE_AUTOMATIC = "covela_source_automatic"
+PROFILE_DEFAULTS = {
+    CONF_PLAYBACK_QUALITY: SOURCE_AUTOMATIC,
+    CONF_LIVE_SOURCE_PLAYBACK_QUALITY: PlaybackQuality.LOSSLESS_COMPRESSED.value,
+    CONF_RADIO_PLAYBACK_QUALITY: PlaybackQuality.COMPRESSED.value,
+    CONF_SAMPLE_RATES: [f"44100{MULTI_VALUE_SPLITTER}24", f"48000{MULTI_VALUE_SPLITTER}24"],
+    "replace_pause_with_stop": True,
+}
+
+
+def apply_profile_defaults(entries):
+    """Keep the original settings and options; change their defaults only."""
+    result = []
+    for entry in entries:
+        if entry.key in PROFILE_DEFAULTS:
+            entry = deepcopy(entry)
+            entry.default_value = deepcopy(PROFILE_DEFAULTS[entry.key])
+            if entry.key == CONF_PLAYBACK_QUALITY:
+                entry.options = [
+                    ConfigValueOption(SOURCE_AUTOMATIC, title="Automatisch (Quelle)"),
+                    *(entry.options or []),
+                ]
+        result.append(entry)
+    return result
 
 
 def is_validated_block(model: str | None, firmware: str | None) -> bool:

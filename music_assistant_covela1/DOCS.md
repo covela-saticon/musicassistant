@@ -3,7 +3,7 @@
 This is an isolated early port, not feature-complete. Keep your working app.
 Stop it before starting Covela1: both use host networking. Enable official
 DLNA, then Frontier Silicon for recognized receivers, then optionally Covela
-Universal Group Player. The identified Frontier/Block receivers automatically use the fixed audio profile. No profile button or per-device settings are needed. Native FSAPI power remains separately configurable. The original Universal Group Player remains present.
+Universal Group Player. Identified Frontier/Block receivers automatically receive editable defaults in their existing DLNA output settings. All original choices remain visible and editable; existing explicit user selections are respected. No profile button is needed. Native FSAPI power remains separately configurable. The original Universal Group Player remains present.
 
 See the repository PORTING.md for current missing features and test steps.
 

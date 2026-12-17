@@ -11,7 +11,7 @@ upgrade procedure and acceptance tests. **Do not migrate production to this
 initial development milestone yet.**
 
 ## Layout
-- `providers/frontier_silicon`: native FSAPI control, fixed automatic Frontier/Block audio profile,
+- `providers/frontier_silicon`: native FSAPI control, editable automatic Frontier/Block audio defaults,
   metadata forwarding and narrowly scoped 24-bit policy.
 - `providers/covela_universal_group`: separate group domain, derived from
   upstream; original remains available.
@@ -26,3 +26,5 @@ Stop other MA instances before testing (host networking, discovery and ports
 can conflict). Never reuse the working app's live database.
  
 Covela2 is an update of the same app slug and branch; no new data directory.
+
+Frontier does not hide any playback settings. Defaults apply only when no explicit user setting exists.

@@ -6,7 +6,7 @@ from music_assistant_models.enums import MediaType, ContentType
 from music_assistant.helpers.upnp import create_didl_metadata
 
 from .metadata import display_title, resolve_playback_metadata
-from .profile import is_frontier_identity, renderer_identity
+from .profile import PROFILE_DEFAULTS, is_frontier_identity, renderer_identity
 
 
 def frontier_provider(protocol):
@@ -23,9 +23,22 @@ def frontier_provider(protocol):
     return provider if provider and provider.domain == "frontier_silicon" else None
 
 
+def profile_value(protocol, key):
+    """Use an explicit user choice, even False; otherwise apply the Frontier default.
+
+    Read stored values rather than an old in-memory default: the extension may
+    be loaded after DLNA discovery. Never write settings from the playback path.
+    """
+    if frontier_provider(protocol) and key in PROFILE_DEFAULTS:
+        value = protocol.mass.config.get_protocol_value(protocol.protocol_id, key)
+        return PROFILE_DEFAULTS[key] if value is None else value
+    return protocol.config.get_value(key)
+
+
 def force_flac24(protocol, codec, depths):
-    """Fixed FLAC24 for active Frontier audio profiles only."""
-    return bool(frontier_provider(protocol) and codec == ContentType.FLAC and 24 in depths)
+    """Honor a 24-bit-only selection, including with a 16-bit source."""
+    return bool(frontier_provider(protocol) and codec == ContentType.FLAC
+                and 24 in depths and 16 not in depths)
 
 
 def renderer_metadata(protocol, media, url, served_as_file):

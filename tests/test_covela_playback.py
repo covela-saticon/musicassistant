@@ -40,7 +40,8 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(result, create_didl_metadata(self.media, self.media.uri, False))
         self.assertFalse(force_flac24(self.protocol, ContentType.FLAC, [16,24]))
     def test_24bit_only_if_supported(self):
-        self.assertTrue(force_flac24(self.protocol, ContentType.FLAC, [16,24]))
+        self.assertTrue(force_flac24(self.protocol, ContentType.FLAC, [24]))
+        self.assertFalse(force_flac24(self.protocol, ContentType.FLAC, [16,24]))
         self.assertFalse(force_flac24(self.protocol, ContentType.FLAC, [16]))
         self.assertFalse(force_flac24(self.protocol, ContentType.MP3, [16,24]))
     def test_group_is_separate(self):

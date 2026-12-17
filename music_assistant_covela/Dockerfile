@@ -1,10 +1,10 @@
 # The official stable base corresponds to source commit 6a730449f3b740f506fd8577c326f92f4dddcf1c.
 FROM ghcr.io/music-assistant/server:2.10.16@sha256:438e425a7490754c6319e7fbacbbd409680922e22a10a991c6b4425101f9c3f6
 
-ARG COVELA_VERSION=2.10.16.2
+ARG COVELA_VERSION=2.10.16.3
 LABEL io.hass.version="${COVELA_VERSION}" \
-      io.hass.name="Music Assistant Covela Stable - Meta Test" \
-      io.hass.description="Music Assistant Covela Stable .6 with Gapless DEV and metadata test" \
+      io.hass.name="Music Assistant" \
+      io.hass.description="Custom-Anpassungen für Frontier-Boxen" \
       org.opencontainers.image.source="https://github.com/covela-saticon/musicassistant" \
       org.opencontainers.image.revision="98c3bda7c1e3d77de5c53c044b9281aa4a5ebf46" \
       io.covela.gapless.revision="ac46c081f1b949ecd3a8a93a0ed24b63de1f1f79"

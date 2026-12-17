@@ -1,3 +1,8 @@
+# 2.10.16.3
+
+- App name: Music Assistant. Description: Custom-Anpassungen für Frontier-Boxen.
+- Sidebar title unchanged; only packaging metadata changed, same executable code and data.
+
 # 2.10.16.2
 
 - Sidebar title: Music Assistant (original name).

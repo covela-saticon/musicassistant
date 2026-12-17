@@ -1,5 +1,5 @@
 name: Music Assistant Covela Stable – Meta Test
-version: "2.10.16-covela.6-meta.1"
+version: "2.10.16.2"
 slug: music_assistant_covela_meta_test
 description: Isolated Covela Stable metadata and Gapless DEV test.
 url: https://github.com/covela-saticon/musicassistant/tree/covela-stable-2.10.16-covela.6-meta-test
@@ -18,7 +18,7 @@ ingress: true
 ingress_port: 8094
 audio: true
 panel_icon: mdi:music-assistant
-panel_title: Covela Meta Test
+panel_title: Music Assistant
 panel_admin: false
 uart: false
 apparmor: true

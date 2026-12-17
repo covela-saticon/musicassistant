@@ -1,3 +1,9 @@
+# 2.10.16.2
+
+- Sidebar title: Music Assistant (original name).
+- Numeric app version for reliable Home Assistant update detection.
+- Same pinned MA 2.10.16 base, unchanged audio code, settings and app slug.
+
 # 2.10.16-covela.6-meta.1
 
 - Isolated test app based on unchanged release 2.10.16-covela.6.

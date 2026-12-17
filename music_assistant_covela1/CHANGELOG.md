@@ -1,3 +1,8 @@
+# 2.11.0.3
+Packaging-only re-release of Covela2.1. Use a numeric fourth component for
+Home Assistant's AwesomeVersion update comparison. Server base, features,
+app slug and existing data remain unchanged.
+
 # 2.11.0-covela2.1
 Fixed automatic Frontier audio profile, independent of successful FSAPI power
 registration: radio MP3, lossless FLAC24 at 44.1/48 kHz, pause as stop.

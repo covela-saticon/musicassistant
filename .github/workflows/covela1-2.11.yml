@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="$(cat music_assistant_covela1/release-version)"
-          [[ "$VERSION" =~ ^2\.11\.0-covela[12]\.[0-9]+$ ]]
+          [[ "$VERSION" =~ ^2\.11\.0\.[0-9]+$ ]]
           IMAGE="ghcr.io/covela-saticon/music-assistant-covela:$VERSION"
           if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
             echo "Version already exists; choose a fresh development version."

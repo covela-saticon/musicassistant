@@ -104,3 +104,9 @@ Stable labels and independent switches; transport flags are not modified.
 The group uses common format selection and stop-as-pause; heterogeneous
 groups still fall back to supported formats rather than forcing unsupported
 audio. No hardware verification yet.
+
+## Home Assistant app versioning
+App releases use MA's three-part base version plus a monotonically increasing
+numeric fourth component (e.g. 2.11.0.3). The previous custom suffix
+covela1.2/covela2.1 is not ordered by AwesomeVersion. Keep the display name
+independent and the existing slug unchanged. The running MA base is 2.11.0.

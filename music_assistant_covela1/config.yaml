@@ -1,5 +1,5 @@
-name: Music Assistant Covela1 – 2.11
-version: "2.11.0-covela1.2"
+name: Music Assistant Covela2 – 2.11
+version: "2.11.0-covela2.1"
 slug: music_assistant_covela1
 description: Independent MA 2.11.0 Covela development instance; not a production replacement.
 url: https://github.com/covela-saticon/musicassistant/tree/covela1-2.11
@@ -15,7 +15,7 @@ ingress: true
 ingress_port: 8094
 audio: true
 panel_icon: mdi:music-assistant
-panel_title: Covela1
+panel_title: Music Assistant - Covela
 panel_admin: true
 init: false
 apparmor: true

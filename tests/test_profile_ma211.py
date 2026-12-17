@@ -1,75 +1,64 @@
-"""Exercise the actual MA action/manifest APIs in the official build."""
-
-import logging
+"""Test the effective profile on the real MA 2.11 classes."""
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
-
-from music_assistant.controllers.community_catalog.loader import ProviderLoader
-from music_assistant.models.player_provider import PlayerProvider
-from music_assistant_models.config_entries import ConfigEntry, ConfigValueOption
-from music_assistant_models.enums import ConfigEntryType, PlaybackState
-
-from music_assistant.providers.frontier_silicon.profile import APPLY_RADIO
-from music_assistant.providers.frontier_silicon.profile_actions import BlockProfileMixin, eligible
+from unittest.mock import Mock, AsyncMock, patch
+from music_assistant_models.enums import ContentType, ConfigEntryType
+from music_assistant_models.config_entries import ConfigEntry
+from music_assistant.models.player_protocol import PlayerProtocol
+from music_assistant.providers.dlna.player import DLNAPlayer
+from music_assistant.providers.frontier_silicon.provider import FrontierProvider
+from music_assistant.providers.frontier_silicon.playback import frontier_provider
+from music_assistant.providers.covela_universal_group.player import CovelaUniversalGroupPlayer
+from music_assistant.providers.universal_group.player import UniversalGroupPlayer
 
 
 def renderer():
-    own = SimpleNamespace(provider=SimpleNamespace(domain="frontier_silicon"), powered=True)
-    player = SimpleNamespace(
-        player_id="block", own_protocol=own, playback_state=PlaybackState.IDLE,
-        active_group=None, synced_to=None,
-    )
+    provider = Mock(domain="frontier_silicon")
+    mass = Mock()
+    mass.get_provider.return_value = provider
     return SimpleNamespace(
-        available=True, player=player, protocol_id="uuid:block",
-        name="Block", playback_state=PlaybackState.IDLE,
-        device=SimpleNamespace(model_name="BlockC", model_description=None),
+        provider=SimpleNamespace(domain="dlna"),
+        player=SimpleNamespace(own_protocol=None),
+        mass=mass,
+        device=SimpleNamespace(model_name="VR-120", manufacturer="Block", has_stop=True),
+        listed_formats=["audio/flac", "audio/mpeg"],
     )
 
 
 class ProfileTests(unittest.IsolatedAsyncioTestCase):
-    def test_idle_only(self):
+    def test_profile_independent_of_native_power(self):
         r = renderer()
-        self.assertTrue(eligible(r))
-        r.player.active_group = "group"
-        self.assertFalse(eligible(r))
-        r.player.active_group = None
-        r.player.own_protocol.powered = None
-        self.assertFalse(eligible(r))
+        self.assertIs(frontier_provider(r), r.mass.get_provider.return_value)
+        self.assertEqual(PlayerProtocol.output_codec.fget(r), ContentType.FLAC)
+        self.assertEqual(PlayerProtocol._live_source_codec(r), ContentType.FLAC)
+        self.assertEqual(PlayerProtocol._radio_codec(r, False), ContentType.MP3)
+        self.assertTrue(DLNAPlayer.stops_on_pause.fget(r))
+        self.assertTrue(DLNAPlayer.declares_supported_sample_rates.fget(r))
+        formats = DLNAPlayer.playable_formats.fget(r)
+        self.assertEqual(next(f for f in formats if f.codec == ContentType.FLAC).bit_depths, (24,))
 
-    async def test_profile_uses_normal_config_api_only(self):
+    def test_disabled_provider_or_unrelated_device_unchanged(self):
         r = renderer()
-        unrelated = renderer()
-        unrelated.device.model_name = "Other"
-        dlna = Mock(spec=PlayerProvider)
-        dlna.protocols = [r, unrelated]
-        mass = Mock()
-        mass.get_provider.return_value = dlna
-        key = "uuid:block||protocol||radio_playback_quality"
-        entry = ConfigEntry(
-            key=key, type=ConfigEntryType.STRING,
-            options=[ConfigValueOption("compressed")],
-        )
-        mass.config.get_player_config = AsyncMock(return_value=SimpleNamespace(values={key: entry}))
-        mass.config.save_player_config = AsyncMock()
-        provider = object.__new__(BlockProfileMixin)
-        provider.mass = mass
-        provider.logger = logging.getLogger("test")
-        entries = await provider.profile_config_entries()
-        self.assertEqual(len(entries), 4)
-        result = await provider.handle_config_action(APPLY_RADIO)
-        self.assertIn("1 Block renderer", result.message)
-        mass.config.save_player_config.assert_awaited_once_with("block", {key: "compressed"})
+        r.mass.get_provider.return_value = None
+        self.assertIsNone(frontier_provider(r))
+        r = renderer()
+        r.device = SimpleNamespace(model_name="Other", manufacturer="Sonos")
+        self.assertIsNone(frontier_provider(r))
 
-    async def test_unsupported_setting_not_written(self):
-        dlna = Mock(spec=PlayerProvider)
-        dlna.protocols = [renderer()]
-        mass = Mock()
-        mass.get_provider.return_value = dlna
-        mass.config.get_player_config = AsyncMock(return_value=SimpleNamespace(values={}))
-        mass.config.save_player_config = AsyncMock()
-        provider = object.__new__(BlockProfileMixin)
-        provider.mass = mass
-        provider.logger = logging.getLogger("test")
-        await provider.handle_config_action(APPLY_RADIO)
-        mass.config.save_player_config.assert_not_awaited()
+    async def test_no_profile_actions_and_stable_names(self):
+        provider = object.__new__(FrontierProvider)
+        entries = await provider.get_config_entries()
+        keys = {entry.key: entry for entry in entries}
+        self.assertNotIn("apply_block_profile", keys)
+        self.assertNotIn("force_flac24", keys)
+        self.assertNotIn("automatic_output_codec", keys)
+        self.assertEqual(keys["gapless_source"].label, "Spotify Connect: Titelwechsel ohne Unterbrechung")
+        self.assertEqual(keys["gapless_group"].label, "Universal-Gruppe: Titelwechsel ohne Unterbrechung")
+
+    async def test_group_settings_labelled(self):
+        entry = ConfigEntry(key="group_members", type=ConfigEntryType.STRING)
+        group = object.__new__(CovelaUniversalGroupPlayer)
+        with patch.object(UniversalGroupPlayer, "get_config_entries", AsyncMock(return_value=[entry])):
+            result = await group.get_config_entries()
+        self.assertEqual(result[0].label, "Gruppenmitglieder")
+        self.assertTrue(group.stops_on_pause)

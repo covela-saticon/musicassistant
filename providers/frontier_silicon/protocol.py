@@ -12,6 +12,7 @@ from music_assistant_models.errors import PlayerCommandFailed
 from music_assistant.models.player_protocol import PlayerProtocol
 
 from .fsapi import POWER_POLL_INTERVAL, FrontierPowerClient, FrontierPowerError
+from .profile import renderer_identity
 
 if TYPE_CHECKING:
     from .provider import FrontierProvider
@@ -105,13 +106,10 @@ class FrontierControlProtocol(PlayerProtocol):
         device = getattr(renderer, "device", None)
         if device is None:
             raise FrontierPowerError("The changed renderer address is not confirmed.")
+        manufacturer, model, firmware = renderer_identity(renderer)
         client = FrontierPowerClient.from_renderer(
-            self.mass.http_session,
-            device.manufacturer,
-            url,
-            model=device.model_name,
-            model_description=getattr(device, "model_description", None),
-            pin=self._frontier_provider.fsapi_pin,
+            self.mass.http_session, manufacturer, url, model=model,
+            model_description=firmware, pin=self._frontier_provider.fsapi_pin,
         )
         if client is None:
             raise FrontierPowerError("The changed renderer address is not eligible.")

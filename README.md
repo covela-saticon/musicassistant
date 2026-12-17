@@ -1,4 +1,4 @@
-# Music Assistant Covela1 – 2.11
+# Music Assistant Covela2 – 2.11
 
 Separate Home Assistant app **in development**, based on official MA 2.11.0
 (`dd04057ff91fbfa138bbf52853fe99013a82f65e`). Does not modify the existing
@@ -11,7 +11,7 @@ upgrade procedure and acceptance tests. **Do not migrate production to this
 initial development milestone yet.**
 
 ## Layout
-- `providers/frontier_silicon`: native FSAPI control, central Block profile,
+- `providers/frontier_silicon`: native FSAPI control, fixed automatic Frontier/Block audio profile,
   metadata forwarding and narrowly scoped 24-bit policy.
 - `providers/covela_universal_group`: separate group domain, derived from
   upstream; original remains available.
@@ -24,3 +24,5 @@ initial development milestone yet.**
 Repository: `https://github.com/covela-saticon/musicassistant#covela1-2.11`.
 Stop other MA instances before testing (host networking, discovery and ports
 can conflict). Never reuse the working app's live database.
+ 
+Covela2 is an update of the same app slug and branch; no new data directory.

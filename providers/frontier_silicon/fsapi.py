@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from ipaddress import IPv4Address, IPv4Network
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 from xml.etree import ElementTree
 
 from aiohttp import ClientError, ClientTimeout
+
+from .profile import is_frontier_identity
 
 if TYPE_CHECKING:
     from aiohttp import ClientSession
@@ -79,15 +80,7 @@ class FrontierPowerClient:
         pin: str = DEFAULT_PIN,
     ) -> FrontierPowerClient | None:
         """Create a client only for an identified Frontier renderer on a private IPv4."""
-        vendor = (manufacturer or "").casefold()
-        is_frontier = any(
-            name in vendor for name in ("frontier silicon", "frontier smart technologies")
-        )
-        is_block_c = (model or "").strip().casefold() == "blockc"
-        is_frontier_firmware = bool(
-            re.match(r"ir-mmi-fs[0-9]{4}-", (model_description or "").strip(), re.IGNORECASE)
-        )
-        if not (is_frontier or is_block_c or is_frontier_firmware):
+        if not is_frontier_identity(manufacturer, model, model_description):
             return None
         try:
             parsed = urlparse(description_url)

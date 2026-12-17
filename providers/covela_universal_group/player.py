@@ -33,6 +33,25 @@ class CovelaUniversalGroupPlayer(UniversalGroupPlayer):
     _session_output = None
 
     @property
+    def stops_on_pause(self):
+        return True
+
+    async def get_config_entries(self):
+        entries = await super().get_config_entries()
+        labels = {
+            "ugp_note": "Covela-Gruppe: Radio als MP3, verlustfreie Musik als FLAC 24 Bit, Pause als Stopp. Bei inkompatiblen Mitgliedern bleibt der sichere Standard aktiv.",
+            "group_members": "Gruppenmitglieder",
+            "dynamic_members": "Dynamische Gruppenmitglieder erlauben",
+        }
+        result = []
+        for entry in entries:
+            if entry.key in labels:
+                entry = deepcopy(entry)
+                entry.label = labels[entry.key]
+            result.append(entry)
+        return result
+
+    @property
     def playable_formats(self):
         return [PlayableFormat(codec, (44100, 48000), (16, 24))
                 for codec in (ContentType.WAV, ContentType.FLAC, ContentType.MP3, ContentType.AAC)]

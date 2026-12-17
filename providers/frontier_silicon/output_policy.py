@@ -41,7 +41,7 @@ def supports_stream(protocol, codec):
 
 def select_renderer_codec(protocol, media, fallback, flow_mode):
     provider = frontier_provider(protocol)
-    if not provider or not provider.get_config_value("automatic_output_codec", True):
+    if not provider:
         return fallback
     # Keep one format across a continuous queue and don't override a live source's quality.
     if flow_mode and media.media_type != MediaType.RADIO:

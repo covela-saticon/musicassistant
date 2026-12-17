@@ -1,0 +1,24 @@
+{
+  "config_entries": {
+    "ugp_note": {
+      "label": "Covela-Gruppe: Radio als MP3, verlustfreie Musik als FLAC 24 Bit. Unterschiedliche Systeme sind nicht zwingend synchron."
+    },
+    "group_members": {
+      "label": "Gruppenmitglieder",
+      "description": "Wähle die Wiedergabegeräte für diese Gruppe."
+    },
+    "dynamic_members": {
+      "label": "Dynamische Gruppenmitglieder erlauben",
+      "description": "Mitglieder können der Gruppe temporär beitreten oder sie verlassen."
+    }
+  },
+  "manifest": {
+    "description": "Eigene Covela-Gruppe mit automatischem Audioformat und Metadatenweitergabe."
+  },
+  "errors": {
+    "group_not_dynamic": "Gruppe {0} erlaubt keine dynamischen Mitglieder.",
+    "cannot_add_group_to_itself": "Gruppe {0} kann sich nicht selbst hinzufügen.",
+    "cannot_remove_group_from_itself": "Gruppe {0} kann sich nicht selbst entfernen.",
+    "no_member_can_play": "Kein Mitglied der Gruppe {0} kann gerade wiedergeben."
+  }
+}

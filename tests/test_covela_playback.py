@@ -35,6 +35,7 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(root.find(".//{*}res").get("protocolInfo"), old.find(".//{*}res").get("protocolInfo"))
     def test_other_renderer_unchanged(self):
         self.protocol.player.own_protocol = None
+        self.protocol.device = SimpleNamespace(model_name="Other", manufacturer="Sonos")
         result, _ = renderer_metadata(self.protocol, self.media, self.media.uri, False)
         self.assertEqual(result, create_didl_metadata(self.media, self.media.uri, False))
         self.assertFalse(force_flac24(self.protocol, ContentType.FLAC, [16,24]))

@@ -6,25 +6,26 @@ from music_assistant_models.enums import MediaType, ContentType
 from music_assistant.helpers.upnp import create_didl_metadata
 
 from .metadata import display_title, resolve_playback_metadata
-from .profile import is_validated_block
+from .profile import is_frontier_identity, renderer_identity
 
 
 def frontier_provider(protocol):
-    """Only devices already positively identified by the FSAPI provider."""
-    player = protocol.player
+    """Apply the audio profile even when native FSAPI power is unavailable."""
+    if getattr(getattr(protocol, "provider", None), "domain", None) != "dlna":
+        return None
+    player = getattr(protocol, "player", None)
     own = player.own_protocol if player else None
-    if own and own.provider.domain == "frontier_silicon" and protocol.provider.domain == "dlna":
+    if own and own.provider.domain == "frontier_silicon":
         return own.provider
-    return None
+    if not is_frontier_identity(*renderer_identity(protocol)):
+        return None
+    provider = protocol.mass.get_provider("frontier_silicon")
+    return provider if provider and provider.domain == "frontier_silicon" else None
 
 
 def force_flac24(protocol, codec, depths):
-    """Pad FLAC to 24-bit only on the previously validated Block family."""
-    provider = frontier_provider(protocol)
-    device = getattr(protocol, "device", None)
-    return bool(provider and provider.get_config_value("force_flac24", True)
-                and codec == ContentType.FLAC and 24 in depths and device
-                and is_validated_block(device.model_name, getattr(device, "model_description", None)))
+    """Fixed FLAC24 for active Frontier audio profiles only."""
+    return bool(frontier_provider(protocol) and codec == ContentType.FLAC and 24 in depths)
 
 
 def renderer_metadata(protocol, media, url, served_as_file):

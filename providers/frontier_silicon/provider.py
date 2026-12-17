@@ -12,7 +12,7 @@ from music_assistant_models.enums import ConfigEntryType, PlaybackState
 from music_assistant.models.player_provider import PlayerProvider
 
 from .fsapi import DEFAULT_PIN, FrontierPowerClient, FrontierPowerError, validate_pin
-from .profile_actions import BlockProfileMixin
+from .profile import renderer_identity
 from .protocol import FrontierControlProtocol, frontier_protocol_id
 
 CONF_NATIVE_POWER = "native_power"
@@ -30,7 +30,7 @@ def valid_pin(value: object) -> bool:
     return True
 
 
-class FrontierProvider(BlockProfileMixin, PlayerProvider):
+class FrontierProvider(PlayerProvider):
     """An independent provider using the MA 2.11 protocol registration API."""
 
     async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
@@ -55,19 +55,14 @@ class FrontierProvider(BlockProfileMixin, PlayerProvider):
                         label="Forward available track metadata", default_value=True),
             ConfigEntry(key="combine_artist_title", type=ConfigEntryType.BOOLEAN,
                         label="Combine artist and title on receiver display", default_value=True),
-            ConfigEntry(key="force_flac24", type=ConfigEntryType.BOOLEAN,
-                        label="24-bit FLAC on compatible Block receivers", default_value=True),
-            ConfigEntry(key="automatic_output_codec", type=ConfigEntryType.BOOLEAN,
-                        label="Automatic source-based codec (radio MP3)", default_value=True),
             ConfigEntry(key="gapless_source", type=ConfigEntryType.BOOLEAN,
-                        label="Experimental gapless source", default_value=False),
+                        label="Spotify Connect: Titelwechsel ohne Unterbrechung", default_value=False),
             ConfigEntry(key="gapless_group", type=ConfigEntryType.BOOLEAN,
-                        label="Experimental gapless group playback", default_value=False),
+                        label="Universal-Gruppe: Titelwechsel ohne Unterbrechung", default_value=False),
             ConfigEntry(key="gapless_precue", type=ConfigEntryType.BOOLEAN,
-                        label="Prepare next Spotify title early", default_value=False),
+                        label="Spotify Connect: Nächsten Titel frühzeitig vorbereiten (experimentell)", default_value=False),
             ConfigEntry(key="gapless_segment_length", type=ConfigEntryType.BOOLEAN,
                         label="Tested fixed length for gapless segments only", default_value=True),
-            *(await self.profile_config_entries()),
         )
 
     async def handle_async_init(self) -> None:
@@ -137,13 +132,10 @@ class FrontierProvider(BlockProfileMixin, PlayerProvider):
                 if device is None:
                     continue
                 description_url = getattr(renderer, "description_url", "")
+                manufacturer, model, firmware = renderer_identity(renderer)
                 client = FrontierPowerClient.from_renderer(
-                    self.mass.http_session,
-                    device.manufacturer,
-                    description_url,
-                    model=device.model_name,
-                    model_description=getattr(device, "model_description", None),
-                    pin=self.fsapi_pin,
+                    self.mass.http_session, manufacturer, description_url, model=model,
+                    model_description=firmware, pin=self.fsapi_pin,
                 )
                 if client is None:
                     continue

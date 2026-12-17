@@ -10,13 +10,13 @@ MA 2.11 splits control and output into PlayerProtocol. A wholesale 2.10 overlay
 would replace incompatible server functionality, so each behavior needs a
 small port and a regression test.
 
-## Parity matrix (2.11.0-covela1.2 development milestone)
+## Parity matrix (2.11.0-covela2.1 development milestone)
 
 | Feature | Status |
 | --- | --- |
 | Native device power via FSAPI | Ported from previous module; hardware test pending |
-| Central Frontier configuration | One provider; explicit profile actions for validated Block, no per-device initial clicking; idle/available/powered guards; new arrivals need profile action again |
-| 24-bit FLAC | Scoped hook for validated Block and supported rate/bit-depth pair; audio test pending |
+| Central Frontier configuration | Automatic profile for identified Frontier/Block DLNA outputs, independent of FSAPI, no per-device clicking |
+| 24-bit FLAC | Fixed FLAC24 for identified Frontier/Block, 44.1/48 kHz; explicit scope; audio test pending |
 | Metadata initial and enqueued tracks | Title/artist/album/art/duration when known; renderer scope; no new UPnP command or HTTP transport flags |
 | Initial group metadata | Independent group domain, forwards available snapshot; actual receiver behavior not guaranteed |
 | Spotify Connect changing metadata/segmented gapless | Ported segment producer and session-scoped Spotify queue metadata; disabled by default; hardware validation pending |
@@ -24,7 +24,7 @@ small port and a regression test.
 | Group dynamic common codec and source sample rate | Ported common codec/rate/depth selection based on known source info and member capabilities; falls back to original behavior for incompatible profiles |
 | Group native power aggregation | Ported native aggregation (any off = off, all on = on, unknown otherwise) and native group fan-out; test actual members |
 | Queue switching, release Tidal stream, Spotify session cleanup | MA 2.11 already has queue stop/release on pause-as-stop and source session ownership/deferred release; kept upstream; verify handoffs on hardware |
-| Radio output MP3, pause = stop | Central explicit official config actions; verify radio independent of music |
+| Radio output MP3, pause = stop | Fixed scoped playback policy; verify radio independent of music |
 | Complete 2.10 HTTP length/profile behavior | Prior tested fixed-length segment option only; ordinary 2.11 transport unchanged |
 
 Duration for a continuous stream is a display hint, not content length. Some
@@ -48,7 +48,7 @@ group provider and their settings are left unchanged.
    on both image architectures, publish unique tag only on success.
 5. Install separately with a backup. Stop other MA apps first, configure DLNA,
    Frontier Silicon and Covela Universal Group. No automatic migration or
-   sharing of databases. Profile actions write official player config only.
+   sharing of databases. Fixed profile runs only for recognized Frontier/Block outputs while the extension is enabled; does not rewrite user config.
 6. Verify all parity rows below on hardware. Record actual outcome per source
    and per player. Promote only after complete acceptance; keep previous
    image and backup for immediate rollback.
@@ -72,8 +72,8 @@ Stop Covela1; restart the unchanged prior app. Do not copy a newer database back
 into the old instance. Remove the Covela1 repository only if desired.
 
 ## Covela1.2 settings and implementation
-- In Frontier Silicon enable **Experimental gapless source** for direct Spotify
-  Connect; optionally enable **Experimental gapless group playback** for the
+- In Frontier Silicon enable **Spotify Connect: Titelwechsel ohne Unterbrechung** for direct Spotify
+  Connect; optionally enable **Universal-Gruppe: Titelwechsel ohne Unterbrechung** for the
   Covela group. These are off by default until the hardware is tested.
 - **Early next-title preparation** only predicts the next Spotify URI; the
   segment only receives audio after that URI is reported as playing. It does
@@ -90,3 +90,17 @@ into the old instance. Remove the Covela1 repository only if desired.
   members have a power control; explicit fake power remains an upstream option.
 - Spotify queue snapshots are consumed only for optional pre-cue; they do not
   alter Spotify playback or queue ordering. Session resets clear the cache.
+
+## Covela2.1 profile correction
+The former "Apply profile" action skipped every device without native FSAPI
+control, a known idle power state, and a narrow model match. The fixed audio
+policy now recognizes the actual DmrDevice or its underlying UPnP description
+and depends on the loaded Frontier provider, not a successful power probe.
+It takes effect dynamically without writing player settings. The five
+overridden settings are hidden in the Frontier DLNA configuration.
+Native power continues to require a valid local FSAPI response. Unknown
+devices and original groups are not modified. Gapless retains the previous
+Stable labels and independent switches; transport flags are not modified.
+The group uses common format selection and stop-as-pause; heterogeneous
+groups still fall back to supported formats rather than forcing unsupported
+audio. No hardware verification yet.

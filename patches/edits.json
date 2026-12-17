@@ -18,5 +18,95 @@
     "path": "controllers/streams/audio.py",
     "old": "            output_bit_depth = min(output_bit_depth, source_container_bit_depth)\n        if output_format_str == \"pcm\":",
     "new": "            output_bit_depth = min(output_bit_depth, source_container_bit_depth)\n        from music_assistant.providers.frontier_silicon.playback import force_flac24\n\n        if force_flac24(player, content_type, bit_depths_for_rate):\n            output_bit_depth = 24\n        if output_format_str == \"pcm\":"
+  },
+  {
+    "path": "providers/dlna/player.py",
+    "old": "from music_assistant.providers.frontier_silicon.playback import renderer_metadata",
+    "new": "from music_assistant.providers.frontier_silicon.playback import renderer_metadata, segment_metadata\nfrom music_assistant.providers.frontier_silicon.gapless_source import GaplessAudioSource, setting"
+  },
+  {
+    "path": "providers/dlna/player.py",
+    "old": "        self._file_start_check: asyncio.Task[None] | None = None",
+    "new": "        self._file_start_check: asyncio.Task[None] | None = None\n        self._covela_gapless: GaplessAudioSource | None = None"
+  },
+  {
+    "path": "providers/dlna/player.py",
+    "old": "        didl_metadata, title = renderer_metadata(self, media, url, serves_as_file)",
+    "new": "        try:\n            self._covela_gapless = await GaplessAudioSource.create(self, media, url)\n        except Exception:\n            self.logger.exception(\"Covela gapless setup failed; using ordinary DLNA\")\n            self._covela_gapless = None\n        gapless = self._covela_gapless\n        if gapless:\n            url = gapless.first.url\n            title = gapless.first.media.title or url\n            from music_assistant.providers.frontier_silicon.metadata import display_title\n            combine = setting(self, \"combine_artist_title\", True)\n            title = display_title(gapless.first.media, combine) or url\n            didl_metadata = segment_metadata(gapless.first.media, url, gapless.first.item_id, combine)\n            serves_as_file = False\n        else:\n            didl_metadata, title = renderer_metadata(self, media, url, serves_as_file)"
+  },
+  {
+    "path": "providers/dlna/player.py",
+    "old": "        self._cancel_file_start_check()\n        if self.device.can_stop:\n            await self.device.async_stop()",
+    "new": "        self._close_covela_gapless()\n        self._cancel_file_start_check()\n        if self.device.can_stop:\n            await self.device.async_stop()"
+  },
+  {
+    "path": "providers/dlna/player.py",
+    "old": "        # always clear queue (by sending stop) first",
+    "new": "        self._close_covela_gapless()\n        # always clear queue (by sending stop) first"
+  },
+  {
+    "path": "providers/dlna/player.py",
+    "old": "            self._attr_playback_state = prev_state\n            raise\n        if serves_as_file",
+    "new": "            self._attr_playback_state = prev_state\n            self._close_covela_gapless()\n            raise\n        if gapless:\n            gapless.ready.set()\n        if serves_as_file"
+  },
+  {
+    "path": "providers/dlna/player.py",
+    "old": "    async def on_detach(self) -> None:",
+    "new": "    def _close_covela_gapless(self) -> None:\n        if self._covela_gapless is not None:\n            self._covela_gapless.close()\n            self._covela_gapless = None\n\n    async def on_detach(self) -> None:"
+  },
+  {
+    "path": "providers/dlna/player.py",
+    "old": "        await super().on_detach()\n        self._cancel_file_start_check()",
+    "new": "        self._close_covela_gapless()\n        await super().on_detach()\n        self._cancel_file_start_check()"
+  },
+  {
+    "path": "providers/dlna/player.py",
+    "old": "            self._attr_elapsed_time = float(media_position)",
+    "new": "            position = float(media_position)\n            if self._covela_gapless is not None:\n                position = self._covela_gapless.group_elapsed_time(self.device.current_track_uri or \"\", position)\n            self._attr_elapsed_time = position"
+  },
+  {
+    "path": "controllers/streams/controller.py",
+    "old": "            output_codec = protocol_player.output_codec_for(media.media_type, source_is_lossy)",
+    "new": "            output_codec = protocol_player.output_codec_for(media.media_type, source_is_lossy)\n            from music_assistant.providers.frontier_silicon.output_policy import select_renderer_codec\n\n            output_codec = select_renderer_codec(protocol_player, media, output_codec, flow_mode)"
+  },
+  {
+    "path": "providers/spotify_connect/provider.py",
+    "old": "    last_playback_options: BackendPlaybackOptions | None = None",
+    "new": "    last_playback_options: BackendPlaybackOptions | None = None\n    queue_track_uri: str | None = None\n    next_track_metadata: BackendTrackMetadata | None = None\n    last_queue_request_uri: str | None = None\n    last_queue_request_at: float = 0"
+  },
+  {
+    "path": "providers/spotify_connect/provider.py",
+    "old": "    async def get_stream_details(self, item_id: str, media_type: MediaType) -> StreamDetails:",
+    "new": "    def get_cached_audio_source_metadata(self, source_id: str) -> StreamMetadata | None:\n        \"\"\"Return metadata already reported by the active Spotify Connect backend.\"\"\"\n        daemon = self._daemons.get(source_id)\n        if daemon is None or not daemon.spotify_session_active:\n            return None\n        return daemon.stream_metadata\n\n    def get_cached_next_track_metadata(\n        self, source_id: str, current_track_uri: str\n    ) -> StreamMetadata | None:\n        \"\"\"Return the backend's next queued track, scoped to the current track.\"\"\"\n        daemon = self._daemons.get(source_id)\n        if (\n            daemon is None\n            or not daemon.spotify_session_active\n            or not daemon.backend.supports_queue_control\n            or daemon.stream_metadata.uri != current_track_uri\n        ):\n            return None\n        if daemon.queue_track_uri == current_track_uri:\n            metadata = daemon.next_track_metadata\n            if metadata is not None and metadata.title and metadata.track_uri:\n                return StreamMetadata(\n                    uri=metadata.track_uri,\n                    title=metadata.title,\n                    artist=metadata.artist,\n                    album=metadata.album,\n                    image_url=metadata.image_url,\n                    duration=metadata.duration,\n                    elapsed_time=0,\n                )\n            return None\n        # The local backend may send a queue snapshot unsolicited. If it has\n        # not, ask once per track; never block its event callback or poll Spotify.\n        now = time.monotonic()\n        if (\n            daemon.last_queue_request_uri != current_track_uri\n            and now - daemon.last_queue_request_at >= 10\n        ):\n            daemon.last_queue_request_uri = current_track_uri\n            daemon.last_queue_request_at = now\n            self.mass.create_task(self._request_queue_snapshot(daemon), eager_start=False)\n        return None\n\n    async def _request_queue_snapshot(self, daemon: _PlayerDaemon) -> None:\n        try:\n            async with asyncio.timeout(5):\n                await daemon.backend.request_queue(limit=2)\n        except Exception:\n            self.logger.debug(\"Spotify queue snapshot unavailable\", exc_info=True)\n\n    async def get_stream_details(self, item_id: str, media_type: MediaType) -> StreamDetails:"
+  },
+  {
+    "path": "providers/spotify_connect/provider.py",
+    "old": "        if event.type is BackendEventType.QUEUE_CHANGED:\n            # queue snapshots are not consumed yet (full queue-item mirroring comes later)\n            return",
+    "new": "        if event.type is BackendEventType.QUEUE_CHANGED:\n            if daemon.spotify_session_active and event.queue is not None:\n                daemon.queue_track_uri = event.track_uri\n                daemon.next_track_metadata = event.queue.upcoming[0].metadata if event.queue.upcoming else None\n            return"
+  },
+  {
+    "path": "providers/spotify_connect/provider.py",
+    "old": "        if event.type is BackendEventType.SESSION_ACTIVE:\n            daemon.spotify_session_active = True",
+    "new": "        if event.type is BackendEventType.SESSION_ACTIVE:\n            daemon.queue_track_uri = None\n            daemon.next_track_metadata = None\n            daemon.last_queue_request_uri = None\n            daemon.last_queue_request_at = 0\n            daemon.spotify_session_active = True"
+  },
+  {
+    "path": "providers/spotify_connect/models.py",
+    "old": "    name: str | None = None\n\n\n@dataclass(slots=True)\nclass BackendQueueState:",
+    "new": "    name: str | None = None\n    metadata: BackendTrackMetadata | None = None\n\n\n@dataclass(slots=True)\nclass BackendQueueState:"
+  },
+  {
+    "path": "providers/spotify_connect/soloist/backend.py",
+    "old": "                name=_identity_title(entry.item.decorations or {}),",
+    "new": "                name=_identity_title(entry.item.decorations or {}),\n                metadata=_entity_metadata(entry.item),"
+  },
+  {
+    "path": "controllers/players/power.py",
+    "old": "        if player_state.powered == powered and player.startup_ends_at is None:",
+    "new": "        if (player_state.powered == powered and player.startup_ends_at is None\n            and not (not powered and player.own_protocol is not None\n                     and player.own_protocol.provider.domain == \"covela_universal_group\")):"
+  },
+  {
+    "path": "providers/dlna/player.py",
+    "old": "    async def _device_disconnect(self) -> None:\n        \"\"\"Destroy connections to the device.\"\"\"\n",
+    "new": "    async def _device_disconnect(self) -> None:\n        \"\"\"Destroy connections to the device.\"\"\"\n        self._close_covela_gapless()\n"
   }
 ]

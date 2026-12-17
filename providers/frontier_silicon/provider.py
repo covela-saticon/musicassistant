@@ -57,6 +57,16 @@ class FrontierProvider(BlockProfileMixin, PlayerProvider):
                         label="Combine artist and title on receiver display", default_value=True),
             ConfigEntry(key="force_flac24", type=ConfigEntryType.BOOLEAN,
                         label="24-bit FLAC on compatible Block receivers", default_value=True),
+            ConfigEntry(key="automatic_output_codec", type=ConfigEntryType.BOOLEAN,
+                        label="Automatic source-based codec (radio MP3)", default_value=True),
+            ConfigEntry(key="gapless_source", type=ConfigEntryType.BOOLEAN,
+                        label="Experimental gapless source", default_value=False),
+            ConfigEntry(key="gapless_group", type=ConfigEntryType.BOOLEAN,
+                        label="Experimental gapless group playback", default_value=False),
+            ConfigEntry(key="gapless_precue", type=ConfigEntryType.BOOLEAN,
+                        label="Prepare next Spotify title early", default_value=False),
+            ConfigEntry(key="gapless_segment_length", type=ConfigEntryType.BOOLEAN,
+                        label="Tested fixed length for gapless segments only", default_value=True),
             *(await self.profile_config_entries()),
         )
 

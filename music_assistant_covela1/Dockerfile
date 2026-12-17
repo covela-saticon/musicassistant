@@ -1,6 +1,6 @@
 # Pinned official MA release; no runtime installation or compilation of our changes.
 FROM ghcr.io/music-assistant/server:2.11.0
-ARG COVELA_VERSION=2.11.0-covela1.1
+ARG COVELA_VERSION=2.11.0-covela1.2
 LABEL io.hass.version="${COVELA_VERSION}" \
       io.hass.name="Music Assistant Covela1 – 2.11" \
       io.hass.description="Separate MA 2.11.0 Covela development instance" \

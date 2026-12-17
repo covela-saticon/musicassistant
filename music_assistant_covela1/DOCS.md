@@ -7,3 +7,5 @@ Universal Group Player. Use the profile action centrally for idle verified
 Block devices. The original Universal Group Player remains present.
 
 See the repository PORTING.md for current missing features and test steps.
+
+For the experimental handoffs enable gapless source centrally; enable gapless group for Covela groups and early title preparation separately. The normal DLNA path does not change. Mixed groups fall back when a common format is unavailable. Leave the old app available until hardware tests pass.

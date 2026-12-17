@@ -27,6 +27,11 @@ def resolve_playback_metadata(mass: MusicAssistant, media: PlayerMedia) -> Playe
         session = mass.players.audio_sources.get(media.source_id)
         if session and session.playback_session_id == media.queue_session_id:
             metadata = session.stream_metadata
+            if metadata is None:
+                provider = mass.get_provider(session.provider_instance_id)
+                getter = getattr(provider, "get_cached_audio_source_metadata", None)
+                if getter:
+                    metadata = getter(session.source_id)
     elif media.media_type == MediaType.RADIO and media.source_id and media.queue_item_id:
         item = mass.player_queues.get_item(media.source_id, media.queue_item_id)
         if item and item.streamdetails:

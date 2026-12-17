@@ -10,7 +10,7 @@ MA 2.11 splits control and output into PlayerProtocol. A wholesale 2.10 overlay
 would replace incompatible server functionality, so each behavior needs a
 small port and a regression test.
 
-## Parity matrix (2.11.0-covela1.1 development milestone)
+## Parity matrix (2.11.0-covela1.2 development milestone)
 
 | Feature | Status |
 | --- | --- |
@@ -19,20 +19,20 @@ small port and a regression test.
 | 24-bit FLAC | Scoped hook for validated Block and supported rate/bit-depth pair; audio test pending |
 | Metadata initial and enqueued tracks | Title/artist/album/art/duration when known; renderer scope; no new UPnP command or HTTP transport flags |
 | Initial group metadata | Independent group domain, forwards available snapshot; actual receiver behavior not guaranteed |
-| Spotify Connect changing metadata/segmented gapless | Not ported; requires 2.11 live session and queue event adaptation |
-| Group gapless and early next title preparation | Not ported; do not assume equivalence to known-good 2.10 |
-| Group dynamic common codec and source sample rate | Not ported; currently official 2.11 group format/pacing |
-| Group native power aggregation | Not ported; currently official group behavior |
-| Queue switching, release Tidal stream, Spotify session cleanup | Custom 2.10 behavior not ported; verify upstream behavior and port only missing differences |
+| Spotify Connect changing metadata/segmented gapless | Ported segment producer and session-scoped Spotify queue metadata; disabled by default; hardware validation pending |
+| Group gapless and early next title preparation | Ported for initially started Covela group members with common FLAC24; optional early title pre-cue; hardware validation pending |
+| Group dynamic common codec and source sample rate | Ported common codec/rate/depth selection based on known source info and member capabilities; falls back to original behavior for incompatible profiles |
+| Group native power aggregation | Ported native aggregation (any off = off, all on = on, unknown otherwise) and native group fan-out; test actual members |
+| Queue switching, release Tidal stream, Spotify session cleanup | MA 2.11 already has queue stop/release on pause-as-stop and source session ownership/deferred release; kept upstream; verify handoffs on hardware |
 | Radio output MP3, pause = stop | Central explicit official config actions; verify radio independent of music |
-| Complete 2.10 HTTP length/profile behavior | Not ported; official 2.11 transport kept intact |
+| Complete 2.10 HTTP length/profile behavior | Prior tested fixed-length segment option only; ordinary 2.11 transport unchanged |
 
 Duration for a continuous stream is a display hint, not content length. Some
 receivers may stop at it; this experimental metadata path must be tested before
 promotion. Unknown length is omitted. Disable extended metadata centrally if
 needed. No source stream is opened just to fetch metadata.
 
-The initial group uses the official group audio implementation underneath and
+The group uses a scoped adaptation of the official group audio implementation underneath and
 does not claim synchronized or bit-identical output. Existing app, original
 group provider and their settings are left unchanged.
 
@@ -70,3 +70,23 @@ group provider and their settings are left unchanged.
 ## Rollback
 Stop Covela1; restart the unchanged prior app. Do not copy a newer database back
 into the old instance. Remove the Covela1 repository only if desired.
+
+## Covela1.2 settings and implementation
+- In Frontier Silicon enable **Experimental gapless source** for direct Spotify
+  Connect; optionally enable **Experimental gapless group playback** for the
+  Covela group. These are off by default until the hardware is tested.
+- **Early next-title preparation** only predicts the next Spotify URI; the
+  segment only receives audio after that URI is reported as playing. It does
+  not fetch music from a second source. Group initial starts only; late joins
+  use the standard shared stream.
+- Tidal/NFS individual playback uses official Player Queue (SetNext) by default
+  when the DLNA renderer supports ENQUEUE. Do not select continuous mode just
+  to test the experimental Spotify handoff. 
+- Dynamic codec is selected per group session, not per title inside an active
+  stream. Radio MP3, lossless FLAC24, AAC where available. In a mixed group with
+  incompatible outputs keep official fallback. Members may still have different
+  DSP/channels and transport timing. No guarantee of bit-identical output.
+- Group power aggregation only enables native fan-out when all configured
+  members have a power control; explicit fake power remains an upstream option.
+- Spotify queue snapshots are consumed only for optional pre-cue; they do not
+  alter Spotify playback or queue ordering. Session resets clear the cache.

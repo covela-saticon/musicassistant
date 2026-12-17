@@ -1,6 +1,6 @@
 """Narrow Frontier-only hooks. Keep the official DLNA transport description intact."""
 from dataclasses import replace
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
 from music_assistant_models.enums import MediaType, ContentType
 from music_assistant.helpers.upnp import create_didl_metadata
@@ -56,3 +56,22 @@ def renderer_metadata(protocol, media, url, served_as_file):
         from html import unescape
         didl = re.sub(f"<{tag}>(.*?)</{tag}>", lambda m: f"<{tag}>{escape(unescape(m[1]))}</{tag}>", didl, flags=re.S)
     return didl, title or media.uri
+
+
+def segment_metadata(media, url, item_id, combine=True):
+    """The tested Covela 2.10 segment DIDL, isolated from normal playback."""
+    title = display_title(media, combine) or url
+    seconds = int(media.stream_duration or media.duration or 0)
+    duration = f' duration="{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"' if seconds > 0 else ""
+    art = f"<upnp:albumArtURI>{escape(media.image_url)}</upnp:albumArtURI>" if media.image_url else ""
+    return (
+        '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">'
+        f'<item id={quoteattr(item_id)} restricted="true" parentID="0">'
+        f"<dc:title>{escape(title)}</dc:title>"
+        f"<dc:creator>{escape(media.artist or '')}</dc:creator>"
+        f"<upnp:artist>{escape(media.artist or '')}</upnp:artist>"
+        f"<upnp:album>{escape(media.album or '')}</upnp:album>{art}"
+        "<upnp:class>object.item.audioItem.musicTrack</upnp:class>"
+        f'<res{duration} protocolInfo="http-get:*:audio/flac:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000">{escape(url)}</res>'
+        "</item></DIDL-Lite>"
+    )

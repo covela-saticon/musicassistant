@@ -7,6 +7,26 @@
     "fsapi_pin": {
       "label": "FSAPI PIN",
       "description": "Four-digit local network control PIN. All detected devices must use this PIN."
+    },
+    "automatic_output_codec": {
+      "label": "Automatic source codec",
+      "description": "Prefer FLAC for lossless music, MP3 for radio, and native AAC when supported. Unknown formats follow player settings."
+    },
+    "gapless_source": {
+      "label": "Gapless live source (experimental)",
+      "description": "Keep one upstream source and stage new renderer segments on Spotify title changes."
+    },
+    "gapless_group": {
+      "label": "Gapless Covela groups (experimental)",
+      "description": "Use segmented FLAC for initial members of a Covela group. Requires gapless live source and a common 24-bit FLAC format."
+    },
+    "gapless_precue": {
+      "label": "Early next-title preparation (experimental)",
+      "description": "Prepare a known next Spotify title; only commit on the actual source transition."
+    },
+    "gapless_segment_length": {
+      "label": "Fixed length for experimental segments",
+      "description": "Use the previously tested fixed-length compatibility behavior on segmented playback only."
     }
   },
   "manifest": {

@@ -1,7 +1,12 @@
-# Music Assistant Covela Stable – Meta Test
+# Music Assistant Frontier 2.10.16.7
 
-Home Assistant repository URL:
+Separate Home Assistant app based on unmodified Music Assistant 2.10.16,
+apart from the new native player provider and one provider-scoped FLAC output
+bit-depth adaptation. No Universal Group/Spotify Connect/Gateway patches from
+the former Covela app. Old apps and their data remain unchanged.
 
-`https://github.com/covela-saticon/musicassistant#covela-stable-2.10.16-covela.6-meta-test`
+Repository URL:
 
-Separate app, data directory and prebuilt image based on Covela Stable .6. Includes the 16 December Gapless DEV (optional pre-cue off by default) and known metadata duration forwarding. Stop all other MA server instances before starting this one because host ports overlap. Back up data before migration. No build or dependency download during startup.
+`https://github.com/covela-saticon/musicassistant#covela-frontier-native-2.10.16.7`
+
+See [installation and hardware test](music_assistant_frontier/DOCS.md).

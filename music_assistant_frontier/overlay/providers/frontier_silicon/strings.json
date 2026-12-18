@@ -1,0 +1,8 @@
+{
+  "config": {
+    "pin": {"label": "Network remote PIN", "description": "The PIN configured on your Frontier devices."},
+    "hosts": {"label": "Additional device IP addresses", "description": "Optional comma-separated private IPv4 addresses for devices not found by SSDP."},
+    "automatic_codec": {"label": "Source-based output codec", "description": "FLAC for lossless music, MP3 for MP3 and radio, AAC for AAC. Flow playback retains one codec."},
+    "replace_pause_with_stop": {"label": "Replace pause with stop", "description": "Release a Music Assistant stream on devices that cannot reliably pause it."}
+  }
+}

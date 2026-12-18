@@ -1,0 +1,18 @@
+{
+  "type": "player",
+  "domain": "frontier_silicon",
+  "name": "Frontier Silicon (Native)",
+  "description": "Native Frontier/UNDOK control and hardware multiroom with Music Assistant playback.",
+  "stage": "experimental",
+  "codeowners": ["@covela-saticon"],
+  "requirements": ["async-upnp-client==0.48.0"],
+  "upnp_discovery": [
+    "urn:schemas-frontier-silicon-com:fs_reference:fsapi:1",
+    "urn:schemas-frontier-silicon-com:undok:fsapi:1",
+    "urn:schemas-frontier-silicon-com:invalid:fsapi:1",
+    "urn:schemas-upnp-org:device:MediaRenderer:1"
+  ],
+  "multi_instance": false,
+  "builtin": false,
+  "icon": "radio"
+}

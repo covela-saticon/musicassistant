@@ -1,6 +1,6 @@
 # Native Frontier – separate test app
 
-**Version:** 2.10.16.7. **App:** Music Assistant Frontier (slug
+**Version:** 2.10.16.8. **App:** Music Assistant Frontier (slug
 `music_assistant_covela_frontier`). The earlier stable app is not upgraded.
 Both server instances use the same host ports; stop all other Music Assistant
 server apps before starting this one. Do not copy or restore the older app's
@@ -21,6 +21,12 @@ database over this fresh app just to enable the new player provider.
    and select native sources. On Block receivers, auto codec is on (FLAC for
    lossless content, MP3 for MP3/radio, AAC for identified AAC); FLAC is 24-bit
    with 44.1/48 kHz support. Flow mode off by default. Pause-as-stop on.
+   The visible **Frontier: Ausgabeformat** selector offers automatic, FLAC,
+   MP3, AAC and WAV. Stop playback before changing it; the next stream uses
+   the selected codec. A native group uses the physical leader's choice.
+   Set the same desired selection on both devices if either may become leader.
+   For a diagnosis of a silent group member with lossless music, test the same
+   title with MP3 first; change back to automatic afterwards if appropriate.
 5. Under MA's built-in **Sync Group Player** create a saved group with just
    these Frontier players. Do not create a Universal Group. The native
    provider issues hardware create/add/remove/destroy commands via FSAPI,

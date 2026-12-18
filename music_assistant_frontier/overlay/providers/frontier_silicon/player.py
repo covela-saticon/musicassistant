@@ -9,14 +9,16 @@ from urllib.parse import urlsplit, urlunsplit
 
 from async_upnp_client.exceptions import UpnpError
 from async_upnp_client.profiles.dlna import DmrDevice, PlayMode, TransportState
-from music_assistant_models.config_entries import ConfigEntry
+from music_assistant_models.config_entries import ConfigEntry, ConfigValueOption
 from music_assistant_models.enums import (
     ConfigEntryType, ContentType, IdentifierType, MediaType, PlaybackState, PlayerFeature,
 )
 from music_assistant_models.errors import PlayerCommandFailed
 from music_assistant_models.player import DeviceInfo, PlayerSource
 
-from music_assistant.constants import CONF_ENTRY_FLOW_MODE, CONF_ENTRY_OUTPUT_CODEC
+from music_assistant.constants import (
+    CONF_ENTRY_FLOW_MODE, CONF_ENTRY_OUTPUT_CODEC_HIDDEN, CONF_OUTPUT_CODEC,
+)
 from music_assistant.models.player import Player
 
 from .fsapi import FSError, endpoint_host
@@ -26,6 +28,8 @@ from .metadata import didl
 BASE_FEATURES = {PlayerFeature.POWER, PlayerFeature.VOLUME_SET, PlayerFeature.VOLUME_MUTE,
                  PlayerFeature.PAUSE}
 DIDL_FEATURES = {PlayerFeature.PLAY_MEDIA, PlayerFeature.ENQUEUE, PlayerFeature.GAPLESS_PLAYBACK}
+FIXED_CODECS = ("flac", "mp3", "aac", "wav")
+CONF_FRONTIER_CODEC = "frontier_codec"
 
 
 class FrontierPlayer(Player):
@@ -90,9 +94,14 @@ class FrontierPlayer(Player):
 
     async def get_config_entries(self):
         return [
-            CONF_ENTRY_FLOW_MODE, CONF_ENTRY_OUTPUT_CODEC,
-            ConfigEntry(key="automatic_codec", type=ConfigEntryType.BOOLEAN,
-                        default_value=True, label="Automatisches Ausgabeformat", advanced=True),
+            CONF_ENTRY_FLOW_MODE, CONF_ENTRY_OUTPUT_CODEC_HIDDEN,
+            ConfigEntry(key=CONF_FRONTIER_CODEC, type=ConfigEntryType.STRING,
+                        default_value=self._legacy_codec(), label="Frontier: Ausgabeformat",
+                        description="Automatisch nach Quelle oder festes Format für dieses Gerät. "
+                                    "Bei nativen Gruppen gilt die Auswahl des Gruppenleiters.",
+                        options=[ConfigValueOption(value="auto", title="Automatisch (nach Quelle)"),
+                                 *[ConfigValueOption(value=codec, title=codec.upper()) for codec in FIXED_CODECS]],
+                        advanced=False),
             ConfigEntry(key="replace_pause_with_stop", type=ConfigEntryType.BOOLEAN,
                         default_value=True, label="Pause durch Stopp ersetzen", advanced=True),
         ]
@@ -412,16 +421,26 @@ class FrontierPlayer(Player):
                 self._attr_supported_features.update(DIDL_FEATURES)
         return self._renderer
 
+    def _legacy_codec(self):
+        # Preserve .7 behavior when migrating a player with auto codec disabled.
+        if self.get_config_value("automatic_codec", True):
+            return "auto"
+        value = self.get_config_value(CONF_OUTPUT_CODEC, "flac")
+        return value if value in FIXED_CODECS else "flac"
+
     async def _resolve_url(self, media):
         url = await self.mass.streams.resolve_stream_url(self.player_id, media)
-        if not self.get_config_value("automatic_codec", True) or not url.startswith(self.mass.streams.base_url + "/"):
+        if not url.startswith(self.mass.streams.base_url + "/"):
             return url, None
         parts = urlsplit(url)
         path = parts.path
         if not path.startswith(("/single/", "/flow/", "/source/")):
             return url, None
+        preferred = self.get_config_value(CONF_FRONTIER_CODEC, self._legacy_codec())
         codec = "flac"
-        if media.media_type == MediaType.RADIO:
+        if preferred in FIXED_CODECS:
+            codec = preferred
+        elif media.media_type == MediaType.RADIO:
             codec = "mp3"
         elif not path.startswith(("/flow/", "/source/")) and media.source_id and media.queue_item_id:
             item = self.mass.player_queues.get_item(media.source_id, media.queue_item_id)
@@ -434,6 +453,7 @@ class FrontierPlayer(Player):
                     codec = "mp3"
                 # Unknown or potentially lossless sources remain FLAC.
         new_path = path.rsplit(".", 1)[0] + "." + codec
+        self.logger.debug("Frontier output on %s: selection=%s codec=%s", self.radio_name, preferred, codec)
         return urlunsplit(parts._replace(path=new_path)), codec
 
     @staticmethod

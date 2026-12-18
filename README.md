@@ -1,4 +1,4 @@
-# Music Assistant Frontier 2.10.16.7
+# Music Assistant Frontier 2.10.16.8
 
 Separate Home Assistant app based on unmodified Music Assistant 2.10.16,
 apart from the new native player provider and one provider-scoped FLAC output

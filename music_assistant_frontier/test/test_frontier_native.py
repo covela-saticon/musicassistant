@@ -105,6 +105,46 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         live=ET.fromstring(didl(media,"http://example.test/t.flac","flac",live=True))
         self.assertIsNone(live.find(".//d:res",ns).get("duration"))
 
+    async def test_codec_selection(self):
+        from music_assistant_models.enums import ContentType, MediaType
+        base = "http://ma.test:8097"
+        media = SimpleNamespace(media_type=MediaType.TRACK, source_id="queue", queue_item_id="track")
+        fmt = SimpleNamespace(codec_type=ContentType.FLAC, content_type=ContentType.FLAC)
+        values = {"frontier_codec": "auto"}
+        p = SimpleNamespace(
+            mass=SimpleNamespace(streams=SimpleNamespace(base_url=base, resolve_stream_url=AsyncMock()),
+                                 player_queues=SimpleNamespace(get_item=lambda *_: SimpleNamespace(
+                                     streamdetails=SimpleNamespace(audio_format=fmt)))),
+            player_id="player", radio_name="Radio", logger=SimpleNamespace(debug=lambda *a: None),
+            get_config_value=lambda key, default=None: values.get(key, default),
+        )
+        p._legacy_codec = lambda: FrontierPlayer._legacy_codec(p)
+        p.mass.streams.resolve_stream_url.return_value = base + "/single/session/queue/track/player.flac?x=1"
+        async def resolve():
+            return await FrontierPlayer._resolve_url(p, media)
+        self.assertEqual(await resolve(), (base + "/single/session/queue/track/player.flac?x=1", "flac"))
+        for codec in ("mp3", "aac", "wav", "flac"):
+            values["frontier_codec"] = codec
+            self.assertEqual(await resolve(), (base + f"/single/session/queue/track/player.{codec}?x=1", codec))
+        values["frontier_codec"] = "auto"
+        media.media_type = MediaType.RADIO
+        self.assertEqual((await resolve())[1], "mp3")
+        values["frontier_codec"] = "flac"
+        self.assertEqual((await resolve())[1], "flac")
+        media.media_type = MediaType.FLOW_STREAM
+        p.mass.streams.resolve_stream_url.return_value = base + "/flow/session/queue/player.flac"
+        values["frontier_codec"] = "mp3"
+        self.assertEqual(await resolve(), (base + "/flow/session/queue/player.mp3", "mp3"))
+        p.mass.streams.resolve_stream_url.return_value = "http://other.test/audio.flac"
+        self.assertEqual(await resolve(), ("http://other.test/audio.flac", None))
+        entries = await FrontierPlayer.get_config_entries(p)
+        entry = next(e for e in entries if e.key == "frontier_codec")
+        self.assertFalse(entry.advanced)
+        self.assertEqual([o.value for o in entry.options], ["auto", "flac", "mp3", "aac", "wav"])
+        del values["frontier_codec"]
+        values.update(automatic_codec=False, output_codec="aac")
+        self.assertEqual(p._legacy_codec(), "aac")
+
     def test_actual_ma_api(self):
         from music_assistant_models.enums import MediaType, PlayerFeature
         from music_assistant_models.config_entries import ConfigEntry

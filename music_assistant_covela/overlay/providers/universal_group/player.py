@@ -46,10 +46,16 @@ from music_assistant.helpers.audio import get_mime_type
 from music_assistant.helpers.playback_metadata import resolve_playback_metadata
 from music_assistant.helpers.util import TaskManager
 from music_assistant.models.player import DeviceInfo, Player, PlayerMedia
+from music_assistant.providers.dlna.constants import (
+    CONF_EXPERIMENTAL_GAPLESS_GROUP,
+    CONF_EXPERIMENTAL_GAPLESS_PRECUE,
+    CONF_EXPERIMENTAL_GAPLESS_SOURCE,
+)
 
 from .constants import (
     CONF_ENTRY_UGP_OUTPUT_FORMAT,
     CONF_UGP_OUTPUT_FORMAT,
+    CONF_UGP_DLNA_GAPLESS,
     CONFIG_ENTRY_UGP_NOTE,
     EXTRA_FEATURES_FROM_MEMBERS,
     IDLE_GRACE_SECONDS,
@@ -286,6 +292,13 @@ class UniversalGroupPlayer(Player):
                 required=False,
             ),
             CONF_ENTRY_UGP_OUTPUT_FORMAT,
+            ConfigEntry(
+                key=CONF_UGP_DLNA_GAPLESS,
+                type=ConfigEntryType.BOOLEAN,
+                default_value=False,
+                required=False,
+                advanced=True,
+            ),
             # Stable already restarts a flow on a sample-rate change in bit-perfect mode.
             # The fixed output options still advertise just one rate.
             ConfigEntry(
@@ -510,8 +523,10 @@ class UniversalGroupPlayer(Player):
 
         # forward the same snapshot to every downstream member.
         metadata = resolve_playback_metadata(self.mass, media)
+        members = tuple(self.mass.players.iter_group_members(self, only_powered=True))
+        gapless, precue = self._group_gapless_policy(members, output_format)
         async with TaskManager(self.mass) as tg:
-            for member in self.mass.players.iter_group_members(self, only_powered=True):
+            for member in members:
                 # Use internal handler to get protocol selection and avoid redirect
                 tg.create_task(
                     self._play_media_on_member(
@@ -531,12 +546,79 @@ class UniversalGroupPlayer(Player):
                             queue_session_id=self.stream.session_id,
                             custom_data={
                                 "ugp_player_id": self.player_id,
-                                "ugp_gapless_initial": True,
+                                "ugp_gapless_initial": gapless,
+                                "ugp_gapless_precue": precue,
                                 "ugp_queue_item_id": media.queue_item_id,
                             },
                         ),
                     )
                 )
+
+    def _group_gapless_policy(
+        self, members: tuple[Player, ...], output_format: AudioFormat
+    ) -> tuple[bool, bool]:
+        """Freeze one fail-closed title handoff policy for an entire group session."""
+        raw = self.mass.config.get_raw_player_config_value
+        group_opt_in = raw(self.player_id, CONF_UGP_DLNA_GAPLESS, False)
+        enabled = (
+            group_opt_in is True
+            and self.get_config_value(CONF_UGP_DLNA_GAPLESS, False) is True
+            and bool(members)
+            and not self.is_dynamic
+            and output_format.content_type == ContentType.FLAC
+            and output_format.bit_depth == 24
+        )
+        precue = True
+        keys = (
+            CONF_EXPERIMENTAL_GAPLESS_SOURCE,
+            CONF_EXPERIMENTAL_GAPLESS_GROUP,
+            CONF_EXPERIMENTAL_GAPLESS_PRECUE,
+        )
+        for member in members:
+            # Match the controller's actual target selection, including a retained
+            # active protocol during an existing playback session.
+            target = None
+            active = member.active_output_protocol
+            if (
+                member.state.playback_state in (PlaybackState.PLAYING, PlaybackState.PAUSED)
+                and active
+                and active != "native"
+                and member.get_linked_protocol(active) is not None
+            ):
+                target = self.mass.players.get_player(active)
+            if target is None:
+                try:
+                    target, _ = self.mass.players._select_best_output_protocol(member)
+                except PlayerCommandFailed:
+                    enabled = False
+                    self.logger.debug("UGP gapless: no output for %s", member.display_name)
+                    continue
+            if target is None or target.provider.domain != "dlna":
+                enabled = False
+                self.logger.debug("UGP gapless: %s is not a DLNA output", member.display_name)
+                continue
+            stored = tuple(raw(target.player_id, key, False) for key in keys)
+            live = tuple(target.get_config_value(key, False) for key in keys)
+            profile = target.get_config_value(
+                CONF_HTTP_PROFILE, self.get_config_value(CONF_HTTP_PROFILE, "chunked")
+            )
+            self.logger.info(
+                "UGP gapless config: member=%s protocol=%s stored=%r active=%r http=%s",
+                member.display_name, target.player_id, stored, live, profile,
+            )
+            if (
+                not all(value is True for value in (*stored[:2], *live[:2]))
+                or profile != "forced_content_length"
+            ):
+                enabled = False
+            if stored[2] is not True or live[2] is not True:
+                precue = False
+        self.logger.info(
+            "UGP gapless policy for %s: %s (group opt-in=%r, pre-cue=%s)",
+            self.display_name, "segmented" if enabled else "continuous",
+            group_opt_in, enabled and precue,
+        )
+        return enabled, enabled and precue
 
     async def set_members(
         self,

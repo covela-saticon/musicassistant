@@ -1212,6 +1212,8 @@
   "provider.tunein.manifest.description": "Höre dir über TuneIn Radiosender aus aller Welt, Sportübertragungen und Podcasts an.",
   "provider.universal_group.config_entries.dynamic_members.description": "Ermöglicht es Mitgliedern, der Gruppe dynamisch (vorübergehend) beizutreten oder sie zu verlassen.",
   "provider.universal_group.config_entries.dynamic_members.label": "Dynamische Mitglieder aktivieren",
+  "provider.universal_group.config_entries.ugp_dlna_gapless.label": "Experimentelle DLNA-Titelwechsel für gesamte Gruppe freigeben",
+  "provider.universal_group.config_entries.ugp_dlna_gapless.description": "Standardmäßig erhalten alle Mitglieder einen durchgehenden Audiostream. Nur bei Freigabe und aktivierten DLNA-Titelwechseloptionen aller Mitglieder werden Titel als separate Streams übergeben. Dynamische Gruppen verwenden stets einen durchgehenden Stream. Änderungen gelten beim nächsten Wiedergabestart.",
   "provider.universal_group.config_entries.group_members.description": "Wähle alle Wiedergabegeräte aus, die Teil dieser Gruppe sein sollen",
   "provider.universal_group.config_entries.group_members.label": "Gruppenmitglieder",
   "provider.universal_group.config_entries.ugp_note.label": "Bitte beachte, dass die Universalgruppe zwar die Gruppierung beliebiger Wiedergabegeräte ermöglicht, jedoch keine Audiosynchronisation zwischen Wiedergabegeräten unterschiedlicher Ökosysteme herstellt (und auch nicht herstellen kann). Es wird empfohlen, stets native Wiedergabegerätegruppen oder Synchronisationsgruppen zu verwenden, sofern diese für deine(n) Wiedergabegerätetyp(en) verfügbar sind, und die Universalgruppe nur zur Gruppierung von Wiedergabegeräten unterschiedlicher Ökosysteme\/Protokolle zu nutzen.",

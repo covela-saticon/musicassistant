@@ -2529,6 +2529,8 @@
   "provider.tunein.manifest.description": "Listen to global radio stations, sports, and podcasts through TuneIn.",
   "provider.universal_group.config_entries.dynamic_members.description": "Allow members to (temporary) join/leave the group dynamically.",
   "provider.universal_group.config_entries.dynamic_members.label": "Enable dynamic members",
+  "provider.universal_group.config_entries.ugp_dlna_gapless.label": "Allow experimental DLNA track handoffs for the entire group",
+  "provider.universal_group.config_entries.ugp_dlna_gapless.description": "All members use a continuous audio stream by default. Per-track streams are enabled only when the group and every member's DLNA track handoff options are enabled. Dynamic groups always use a continuous stream. Changes apply at the next playback start.",
   "provider.universal_group.config_entries.group_members.description": "Select all players you want to be part of this group",
   "provider.universal_group.config_entries.group_members.label": "Group members",
   "provider.universal_group.config_entries.ugp_note.label": "Please note that although the Universal Group allows you to group any player, it will not (and can not) enable audio sync between players of different ecosystems. It is advised to always use native player groups or sync groups when available for your player type(s) and use the Universal Group only to group players of different ecosystems/protocols.",

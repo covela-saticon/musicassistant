@@ -32,7 +32,6 @@ from music_assistant.models.plugin import PluginProvider
 
 from .constants import (
     CONF_COMBINE_ARTIST_TITLE,
-    CONF_EXPERIMENTAL_GAPLESS_GROUP,
     CONF_EXPERIMENTAL_GAPLESS_PRECUE,
     CONF_EXPERIMENTAL_GAPLESS_SOURCE,
 )
@@ -152,9 +151,10 @@ class GaplessAudioSource:
         cls, player: DLNAPlayer, media: PlayerMedia, normal_url: str
     ) -> GaplessAudioSource | None:
         """Set up the experiment for a direct source or opted-in group member."""
-        if media.media_type == MediaType.FLOW_STREAM and player.get_config_value(
-            CONF_EXPERIMENTAL_GAPLESS_SOURCE, False
-        ) and player.get_config_value(CONF_EXPERIMENTAL_GAPLESS_GROUP, False):
+        if media.media_type == MediaType.FLOW_STREAM:
+            # Only the group can grant a session-wide opt-in.
+            if (media.custom_data or {}).get("ugp_gapless_initial") is not True:
+                return None
             return await cls._create_group_member(player, media, normal_url)
         if (
             media.media_type != MediaType.AUDIO_SOURCE
@@ -219,7 +219,11 @@ class GaplessAudioSource:
         # Only members started together qualify. Late joins keep normal group playback.
         custom = media.custom_data or {}
         group_id = custom.get("ugp_player_id")
-        if not group_id or not custom.get("ugp_gapless_initial") or group_id != media.source_id:
+        if (
+            not group_id
+            or custom.get("ugp_gapless_initial") is not True
+            or group_id != media.source_id
+        ):
             return None
         group = player.mass.players.get_player(group_id)
         member_id = player.protocol_parent_id or player.player_id
@@ -483,7 +487,11 @@ class GaplessAudioSource:
             self.session is None
             or segment.precue_attempted
             or not segment.source_track_uri
-            or not self.player.get_config_value(CONF_EXPERIMENTAL_GAPLESS_PRECUE, False)
+            or not (
+                (self.media.custom_data or {}).get("ugp_gapless_precue") is True
+                if self.group is not None
+                else self.player.get_config_value(CONF_EXPERIMENTAL_GAPLESS_PRECUE, False)
+            )
         ):
             return None
         from music_assistant.providers.spotify_connect.provider import SpotifyConnectProvider
@@ -541,9 +549,10 @@ class GaplessAudioSource:
             device = self.player.device
             if not self._active() or not device or device.current_track_uri != current.url:
                 return False
-            if not self.player.get_config_value(CONF_EXPERIMENTAL_GAPLESS_SOURCE, False) or (
-                self.group is not None
-                and not self.player.get_config_value(CONF_EXPERIMENTAL_GAPLESS_GROUP, False)
+            # A running group uses its frozen session policy; a settings change
+            # takes effect on the next group start, not on just one renderer.
+            if self.group is None and not self.player.get_config_value(
+                CONF_EXPERIMENTAL_GAPLESS_SOURCE, False
             ):
                 self._staging_failed = True
                 return False

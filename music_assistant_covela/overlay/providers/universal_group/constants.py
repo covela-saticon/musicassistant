@@ -31,6 +31,7 @@ IDLE_GRACE_SECONDS: Final[float] = 10.0
 # encoded stream, so the format is a single deliberate choice instead of a per-member
 # negotiation.
 CONF_UGP_OUTPUT_FORMAT: Final[str] = "ugp_output_format"
+CONF_UGP_DLNA_GAPLESS: Final[str] = "ugp_dlna_gapless"
 
 UGP_OUTPUT_MP3: Final[str] = "mp3"
 UGP_OUTPUT_AAC: Final[str] = "aac"

@@ -22,6 +22,17 @@ for path in dest.rglob("*.py"):
 # provider only. This is format conversion, not gain/DSP or fake hi-res audio.
 audio = root / "controllers/streams/audio.py"
 original = audio.read_text()
+fmt_anchor = '        content_type: ContentType = ContentType.try_parse(output_format_str)\n'
+fmt_prefix = """        frontier_pcm_rate = None
+        if player.provider.domain == "frontier_silicon" and output_format_str in (
+            "pcm;frontier_rate=44100", "pcm;frontier_rate=48000"
+        ):
+            frontier_pcm_rate = int(output_format_str.rsplit("=", 1)[1])
+            output_format_str = "pcm"
+"""
+if original.count(fmt_anchor) != 1:
+    raise RuntimeError("Unexpected upstream format parser; stop build")
+original = original.replace(fmt_anchor, fmt_prefix + fmt_anchor, 1)
 anchor = '        if output_format_str == "pcm":\n'
 addition = """        if (
             player.provider.domain == "frontier_silicon"
@@ -29,8 +40,19 @@ addition = """        if (
             and 24 in bit_depths_for_rate
         ):
             output_bit_depth = 24
+        if frontier_pcm_rate is not None:
+            output_sample_rate = frontier_pcm_rate
+            output_bit_depth = 24
 """
 if original.count(anchor) != 1:
     raise RuntimeError("Unexpected upstream audio format selection; stop build")
-audio.write_text(original.replace(anchor, addition + anchor, 1))
+original = original.replace(anchor, addition + anchor, 1)
+channels_anchor = '            channels=1 if output_channels_str != "stereo" else 2,\n'
+if original.count(channels_anchor) != 1:
+    raise RuntimeError("Unexpected output channel selection; stop build")
+audio.write_text(original.replace(
+    channels_anchor,
+    '            channels=2 if frontier_pcm_rate is not None else (1 if output_channels_str != "stereo" else 2),\n',
+    1,
+))
 py_compile.compile(str(audio), doraise=True)

@@ -1,0 +1,177 @@
+"""HTTP and binary regression checks; runs both offline and in the MA image."""
+import asyncio
+import importlib.util
+import logging
+from pathlib import Path
+import struct
+import unittest
+from types import SimpleNamespace
+import wave
+import io
+
+from aiohttp import ClientSession, web
+
+try:
+    from music_assistant.providers.frontier_silicon.wav_relay import (
+        WavRelayManager, ReplayBuffer, byte_range, wave_header, wave_size,
+    )
+except ModuleNotFoundError:
+    path = Path(__file__).resolve().parents[1] / "overlay/providers/frontier_silicon/wav_relay.py"
+    spec = importlib.util.spec_from_file_location("frontier_wav_relay", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    WavRelayManager = module.WavRelayManager
+    ReplayBuffer = module.ReplayBuffer
+    byte_range = module.byte_range
+    wave_header = module.wave_header
+    wave_size = module.wave_size
+
+
+class BinaryTests(unittest.TestCase):
+    def test_wave_format(self):
+        for rate in (44100, 48000):
+            size = wave_size(rate, 25)
+            header = wave_header(rate, size)
+            self.assertEqual(len(header), 44)
+            self.assertEqual(struct.unpack_from("<I", header, 4)[0], size - 8)
+            self.assertEqual(struct.unpack_from("<I", header, 40)[0], size - 44)
+            with wave.open(io.BytesIO(header)) as w:
+                self.assertEqual((w.getframerate(), w.getsampwidth(), w.getnchannels(), w.getnframes()),
+                                 (rate, 3, 2, rate * 25))
+        self.assertEqual(wave_size(44100, None), 952560044)
+        self.assertEqual(wave_size(44100, 25), 6615044)
+
+    def test_ranges(self):
+        self.assertEqual(byte_range("bytes=308940-", 952560044), (206, 308940, 952560043))
+        self.assertEqual(byte_range("bytes=0-63", 100), (206, 0, 63))
+        self.assertEqual(byte_range("bytes=-12", 100), (206, 88, 99))
+        self.assertEqual(byte_range(None, 100), (200, 0, 99))
+        for bad in ("bytes=100-", "bytes=-0", "bytes=4-2", "bytes=1-2,3-4"):
+            with self.assertRaises(ValueError):
+                byte_range(bad, 100)
+
+    def test_window(self):
+        buffer = ReplayBuffer(b"HEAD", 12)
+        buffer.append(b"0123456789")
+        buffer.append(b"abcdef")
+        self.assertEqual(buffer.start, 8)
+        self.assertEqual(buffer.end, 20)
+        self.assertEqual(buffer.read(8, 1024), b"456789")
+        self.assertEqual(buffer.read(14, 1024), b"abcdef")
+        with self.assertRaises(ValueError):
+            buffer.read(7, 4)
+
+
+class HttpTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.calls = 0
+        self.active = 0
+        self.max_active = 0
+        self.data = bytes(range(251)) * 6325
+        self.data = self.data[:len(self.data) // 6 * 6]
+        self.routes = {}
+        app = web.Application()
+        app.router.add_get("/single/a.pcm", self.pcm)
+        app.router.add_route("*", "/frontier-wav/{name}", self.route)
+        self.runner = web.AppRunner(app)
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        await site.start()
+        self.base = "http://127.0.0.1:" + str(site._server.sockets[0].getsockname()[1])
+        self.client = ClientSession()
+        def register(path, handler):
+            self.routes[path] = handler
+            return lambda: self.routes.pop(path, None)
+        streams = SimpleNamespace(base_url=self.base, register_dynamic_route=register)
+        self.manager = WavRelayManager(streams, self.client, logging.getLogger("test"))
+
+    async def asyncTearDown(self):
+        await self.manager.close()
+        await self.client.close()
+        await self.runner.cleanup()
+
+    async def route(self, request):
+        if request.path not in self.routes:
+            raise web.HTTPNotFound()
+        return await self.routes[request.path](request)
+
+    async def pcm(self, request):
+        self.calls += 1
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        response = web.StreamResponse(headers={"Content-Type": "audio/pcm;rate=44100;bitrate=24;channels=2"})
+        await response.prepare(request)
+        try:
+            for i in range(0, len(self.data), 16384):
+                await response.write(self.data[i:i+16384])
+                await asyncio.sleep(.001)
+        except ConnectionError:
+            pass
+        finally:
+            self.active -= 1
+        return response
+
+    def new(self, ip="127.0.0.1"):
+        return self.manager.create("radio", ip, self.base + "/single/a.pcm", 44100,
+                                   len(self.data) / (44100 * 6))
+
+    async def test_head_then_reconnect(self):
+        relay = self.new()
+        size = len(self.data) + 44
+        async with self.client.head(relay.url) as r:
+            self.assertEqual(r.headers["Content-Length"], str(size))
+            self.assertEqual(r.headers["Content-Type"], "audio/x-wav")
+            self.assertEqual(r.status, 200)
+        self.assertEqual(self.calls, 0)
+        async with self.client.get(relay.url, headers={"Range": "bytes=0-400000"}) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(r.headers["Content-Range"], f"bytes 0-400000/{size}")
+            first = await r.read()
+        full = wave_header(44100, size) + self.data
+        self.assertEqual(first, full[:400001])
+        async with self.client.get(relay.url, headers={"Range": "bytes=308940-"}) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(await asyncio.wait_for(r.read(), 10), full[308940:])
+        self.assertEqual(self.calls, 1)
+        self.assertFalse(relay.failed)
+        async with self.client.get(relay.url, headers={"Range": f"bytes={size}-"}) as r:
+            self.assertEqual(r.status, 416)
+
+    async def test_drop_full_connection_and_resume(self):
+        relay = self.new()
+        r = await self.client.get(relay.url, headers={"Range": "bytes=0-"})
+        first = await r.content.readexactly(442260)
+        r.close()
+        async with self.client.get(relay.url, headers={"Range": "bytes=308940-"}) as r:
+            self.assertEqual(r.status, 206)
+            data = await asyncio.wait_for(r.read(), 10)
+        full = wave_header(44100, relay.size) + self.data
+        self.assertEqual(first, full[:442260])
+        self.assertEqual(data, full[308940:])
+        self.assertEqual(self.calls, 1)
+
+    async def test_next_waits_for_current_source(self):
+        a, b = self.new(), self.new()
+        first = await self.client.get(a.url)
+        await first.content.readexactly(1000)
+        second = await self.client.get(b.url)
+        async def read_b():
+            return await second.read()
+        pending = asyncio.create_task(read_b())
+        await first.read()
+        self.assertEqual(await asyncio.wait_for(pending, 10), wave_header(44100, b.size) + self.data)
+        self.assertEqual(self.calls, 2)
+        self.assertEqual(self.max_active, 1)
+
+    async def test_wrong_ip_forbidden(self):
+        relay = self.new("192.168.7.40")
+        async with self.client.get(relay.url) as r:
+            self.assertEqual(r.status, 403)
+        self.assertEqual(self.calls, 0)
+        self.manager.discard(relay.url)
+        async with self.client.get(relay.url) as r:
+            self.assertEqual(r.status, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

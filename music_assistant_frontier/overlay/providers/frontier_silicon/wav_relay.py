@@ -1,0 +1,343 @@
+"""One MA PCM response, one Frontier renderer, resumable canonical RIFF/WAVE.
+
+The firmware distributes the audio. The relay never contacts an individual
+group member or changes the MA source/pacing. HEAD is side-effect free.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import re
+import struct
+from collections import deque
+from uuid import uuid4
+
+from aiohttp import ClientError, ClientTimeout, web
+
+MIME = "audio/x-wav"
+LIVE_SECONDS = 3600  # hardware-tested declaration, not a proven indefinite stream
+REPLAY_SECONDS = 60
+AHEAD_SECONDS = 2
+RECONNECT_SECONDS = 25
+CHUNK = 64 * 1024
+
+
+def wave_size(rate: int, duration: float | None) -> int:
+    if rate not in (44100, 48000):
+        raise ValueError("Unsupported Frontier sample rate")
+    seconds = LIVE_SECONDS if duration is None else float(duration)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("Invalid WAV duration")
+    frames = round(seconds * rate)
+    if not 0 < frames * 6 <= 0xFFFFFFFF - 36:
+        raise ValueError("WAV exceeds the RIFF size limit")
+    return 44 + frames * 6
+
+
+def wave_header(rate: int, size: int) -> bytes:
+    return struct.pack(
+        "<4sI4s4sIHHIIHH4sI", b"RIFF", size - 8, b"WAVE", b"fmt ", 16,
+        1, 2, rate, rate * 6, 6, 24, b"data", size - 44,
+    )
+
+
+def byte_range(value: str | None, size: int) -> tuple[int, int, int]:
+    """Inclusive endpoints; one RFC byte range only."""
+    if value is None:
+        return 200, 0, size - 1
+    match = re.fullmatch(r"bytes=(\d{0,16})-(\d{0,16})", value.strip())
+    if not match or not any(match.groups()):
+        raise ValueError("Invalid or multiple Range")
+    first, last = match.groups()
+    if not first:
+        suffix = int(last)
+        if suffix <= 0:
+            raise ValueError("Empty suffix")
+        return 206, max(0, size - suffix), size - 1
+    start = int(first)
+    end = min(int(last), size - 1) if last else size - 1
+    if start >= size or end < start:
+        raise ValueError("Unsatisfiable Range")
+    return 206, start, end
+
+
+class ReplayBuffer:
+    """Absolute byte positions, retaining a bounded window of the PCM body."""
+
+    def __init__(self, header: bytes, capacity: int):
+        self.header = header
+        self.capacity = capacity
+        self.start = self.end = len(header)
+        self.chunks: deque[tuple[int, bytes]] = deque()
+
+    def append(self, chunk: bytes):
+        if not chunk:
+            return
+        self.chunks.append((self.end, chunk))
+        self.end += len(chunk)
+        while self.chunks and self.end - self.chunks[0][0] > self.capacity:
+            offset, data = self.chunks.popleft()
+            if self.end - offset - len(data) < self.capacity:
+                # Trim just the portion outside the window.
+                n = self.end - offset - self.capacity
+                self.chunks.appendleft((offset + n, data[n:]))
+                break
+        self.start = self.chunks[0][0] if self.chunks else self.end
+
+    def available(self, offset: int) -> bool:
+        return (offset < len(self.header) and self.start == len(self.header)) or offset >= self.start
+
+    def read(self, offset: int, limit: int) -> bytes:
+        if offset < len(self.header):
+            return self.header[offset:offset + limit]
+        if offset < self.start:
+            raise ValueError("Requested audio is outside the replay window")
+        for start, data in self.chunks:
+            if start <= offset < start + len(data):
+                idx = offset - start
+                return data[idx:idx + limit]
+        return b""
+
+
+class WavRelay:
+    def __init__(self, manager, player_id, ip, upstream, rate, duration):
+        self.manager = manager
+        self.player_id = player_id
+        self.ip = ip
+        self.upstream = upstream
+        self.rate = rate
+        self.live = duration is None
+        self.size = wave_size(rate, duration)
+        self.buffer = ReplayBuffer(wave_header(rate, self.size), rate * 6 * REPLAY_SECONDS)
+        self.path = "/frontier-wav/" + uuid4().hex + ".wav"
+        self.url = manager.streams.base_url + self.path
+        self.changed = asyncio.Condition()
+        self.reader = None
+        self.cursor = 0
+        self.high_water = 0
+        self.producer = None
+        self.expiry = None
+        self.done = False
+        self.closed = False
+        self.failed = False
+        self.unregister = manager.streams.register_dynamic_route(self.path, self.serve)
+        self.logger = manager.logger
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.unregister()
+        if self.expiry:
+            self.expiry.cancel()
+            self.expiry = None
+        if self.producer and not self.producer.done():
+            self.producer.cancel()
+        # Wake handlers blocked on data even if the task was cancelled before it ran.
+        if self.reader:
+            self.reader.cancel()
+        self.reader = None
+
+    def _expire_reader(self):
+        self.expiry = None
+        if self.reader is None and not self.done:
+            self.logger.debug("Frontier WAV reconnect window expired for %s", self.player_id)
+            self.manager.discard(self.url)
+
+    async def _wait_for_room(self):
+        async with self.changed:
+            await self.changed.wait_for(
+                lambda: self.closed or (
+                    self.reader is not None
+                    and self.buffer.end - self.cursor <= self.rate * 6 * AHEAD_SECONDS
+                )
+            )
+
+    async def _append(self, data: bytes):
+        async with self.changed:
+            self.buffer.append(data)
+            self.changed.notify_all()
+
+    async def _produce(self):
+        try:
+            # One producer per URL and at most one source HTTP request per radio.
+            # A prefetch GET for SetNext cannot start a second source concurrently.
+            async with self.manager.locks.setdefault(self.player_id, asyncio.Lock()):
+                if self.closed:
+                    return
+                async with self.manager.http_session.get(
+                    self.upstream, allow_redirects=False, auto_decompress=False,
+                    timeout=ClientTimeout(total=None, connect=10, sock_read=35),
+                    headers={"Accept-Encoding": "identity"},
+                ) as source:
+                    if source.status != 200:
+                        raise ValueError(f"MA PCM response status {source.status}")
+                    # The internal endpoint is explicitly requested as raw s24le.
+                    # Never serialize a WAV/FLAC/HTML response as raw samples.
+                    if not (source.content_type.startswith("audio/")
+                            and ("pcm" in source.content_type or "s24le" in source.content_type)):
+                        raise ValueError(f"Unexpected MA PCM content type {source.content_type}")
+                    while not self.closed:
+                        if self.buffer.end < self.size:
+                            await self._wait_for_room()
+                        if self.closed:
+                            break
+                        data = await source.content.read(CHUNK)
+                        if not data:
+                            break
+                        remaining = self.size - self.buffer.end
+                        if remaining <= 0:
+                            self.logger.warning("Frontier WAV exceeded its declared duration for %s", self.player_id)
+                            self.failed = True
+                            break
+                        await self._append(data[:remaining])
+                        if len(data) > remaining:
+                            self.logger.warning("Frontier WAV exceeded its declared duration for %s", self.player_id)
+                            self.failed = True
+                            break
+                        if self.live and self.buffer.end == self.size:
+                            self.logger.info("Frontier WAV live declaration reached its limit for %s", self.player_id)
+                            break
+                    if not self.closed and not self.live:
+                        missing = self.size - self.buffer.end
+                        # MA duration is metadata, not necessarily an exact sample count.
+                        # Only compensate sub-second rounding at a natural EOF. A
+                        # substantial shortfall is an error, not minutes of silence.
+                        if 0 < missing <= self.rate * 6 and not self.failed:
+                            if (self.buffer.end - 44) % 6:
+                                raise ValueError("Incomplete PCM sample frame")
+                            self.logger.debug("Frontier WAV duration rounding: %d bytes", missing)
+                            while missing:
+                                await self._wait_for_room()
+                                if self.closed:
+                                    break
+                                n = min(missing, CHUNK)
+                                await self._append(bytes(n))
+                                missing -= n
+                        elif missing > 0:
+                            self.failed = True
+                            self.logger.warning("Frontier WAV source ended %d bytes early for %s", missing, self.player_id)
+        except asyncio.CancelledError:
+            raise
+        except (ClientError, TimeoutError, ValueError, OSError) as exc:
+            self.failed = True
+            self.logger.warning("Frontier WAV source failed for %s: %s", self.player_id, type(exc).__name__)
+        finally:
+            async with self.changed:
+                self.done = True
+                self.changed.notify_all()
+
+    async def serve(self, request: web.Request):
+        if self.closed:
+            raise web.HTTPNotFound()
+        if request.remote != self.ip:
+            raise web.HTTPForbidden()
+        if request.method not in ("GET", "HEAD"):
+            raise web.HTTPMethodNotAllowed(request.method, ["GET", "HEAD"])
+        try:
+            status, start, end = byte_range(request.headers.get("Range"), self.size)
+            if request.method == "GET" and (
+                not self.buffer.available(start)
+                or start > self.buffer.end
+                or (self.done and start >= self.buffer.end)
+            ):
+                raise ValueError("Range unavailable in replay window")
+        except ValueError:
+            raise web.HTTPRequestRangeNotSatisfiable(headers={"Content-Range": f"bytes */{self.size}"}) from None
+        headers = {
+            "Content-Type": MIME, "Content-Length": str(end - start + 1),
+            "Accept-Ranges": "bytes", "Cache-Control": "no-store",
+            "transferMode.dlna.org": "Streaming",
+        }
+        if status == 206:
+            headers["Content-Range"] = f"bytes {start}-{end}/{self.size}"
+        if request.method == "HEAD":
+            return web.Response(status=status, headers=headers)
+        current = asyncio.current_task()
+        if self.expiry:
+            self.expiry.cancel()
+            self.expiry = None
+        prior = self.reader
+        self.reader = current
+        self.cursor = start
+        # The newest GET supersedes a stranded previous socket, not the PCM source.
+        if prior and prior is not current:
+            prior.cancel()
+        async with self.changed:
+            self.changed.notify_all()
+        if self.producer is None:
+            self.producer = asyncio.create_task(self._produce())
+        self.logger.debug("Frontier WAV GET for %s offset=%d replay=%s", self.player_id, start, start < self.high_water)
+        resp = web.StreamResponse(status=status, headers=headers)
+        pos = start
+        try:
+            await resp.prepare(request)
+            while pos <= end and not self.closed:
+                async with self.changed:
+                    await self.changed.wait_for(lambda: self.closed or self.done or pos < self.buffer.end)
+                    if self.closed:
+                        break
+                    data = self.buffer.read(pos, min(CHUNK, end - pos + 1))
+                if not data:
+                    break
+                await resp.write(data)
+                pos += len(data)
+                async with self.changed:
+                    if self.reader is current:
+                        self.cursor = pos
+                        self.high_water = max(self.high_water, pos)
+                        self.changed.notify_all()
+            if pos <= end:
+                resp.force_close()
+                if request.transport is not None:
+                    request.transport.close()
+            return resp
+        except (ConnectionError, TimeoutError, ValueError):
+            resp.force_close()
+            return resp
+        except asyncio.CancelledError:
+            resp.force_close()
+            if request.transport is not None:
+                request.transport.close()
+            raise
+        finally:
+            if self.reader is current:
+                self.reader = None
+                if not self.closed and not self.done:
+                    self.expiry = asyncio.get_running_loop().call_later(RECONNECT_SECONDS, self._expire_reader)
+
+
+class WavRelayManager:
+    def __init__(self, streams, http_session, logger: logging.Logger):
+        self.streams = streams
+        self.http_session = http_session
+        self.logger = logger
+        self.sessions: dict[str, WavRelay] = {}
+        self.locks: dict[str, asyncio.Lock] = {}
+
+    def create(self, player_id, ip, upstream, rate, duration):
+        if not upstream.startswith(self.streams.base_url + "/"):
+            raise ValueError("Only MA-generated internal streams may be relayed")
+        relay = WavRelay(self, player_id, ip, upstream, rate, duration)
+        self.sessions[relay.url] = relay
+        return relay
+
+    def get(self, url):
+        return self.sessions.get(url)
+
+    def discard(self, url):
+        if relay := self.sessions.pop(url, None):
+            relay.close()
+
+    def discard_player(self, player_id):
+        for url, relay in list(self.sessions.items()):
+            if relay.player_id == player_id:
+                self.discard(url)
+
+    async def close(self):
+        tasks = [relay.producer for relay in self.sessions.values() if relay.producer]
+        for url in list(self.sessions):
+            self.discard(url)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)

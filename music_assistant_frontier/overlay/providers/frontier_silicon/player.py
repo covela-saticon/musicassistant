@@ -28,7 +28,7 @@ from .metadata import didl
 BASE_FEATURES = {PlayerFeature.POWER, PlayerFeature.VOLUME_SET, PlayerFeature.VOLUME_MUTE,
                  PlayerFeature.PAUSE}
 DIDL_FEATURES = {PlayerFeature.PLAY_MEDIA, PlayerFeature.ENQUEUE, PlayerFeature.GAPLESS_PLAYBACK}
-FIXED_CODECS = ("flac", "mp3", "aac", "wav")
+FIXED_CODECS = ("flac", "mp3", "wav")
 CONF_FRONTIER_CODEC = "frontier_codec"
 
 
@@ -97,10 +97,10 @@ class FrontierPlayer(Player):
             CONF_ENTRY_FLOW_MODE, CONF_ENTRY_OUTPUT_CODEC_HIDDEN,
             ConfigEntry(key=CONF_FRONTIER_CODEC, type=ConfigEntryType.STRING,
                         default_value=self._legacy_codec(), label="Frontier: Ausgabeformat",
-                        description="Automatisch nach Quelle oder festes Format für dieses Gerät. "
-                                    "Bei nativen Gruppen gilt die Auswahl des Gruppenleiters.",
+                        description="Automatisch: MP3/AAC als MP3, verlustfrei einzeln FLAC 24 Bit, "
+                                    "in nativen Gruppen WAV 24 Bit. Die Auswahl des Gruppenleiters gilt.",
                         options=[ConfigValueOption(value="auto", title="Automatisch (nach Quelle)"),
-                                 *[ConfigValueOption(value=codec, title=codec.upper()) for codec in FIXED_CODECS]],
+                                 *[ConfigValueOption(value=codec, title=("FLAC (Gruppe: WAV)" if codec == "flac" else codec.upper())) for codec in FIXED_CODECS]],
                         advanced=False),
             ConfigEntry(key="replace_pause_with_stop", type=ConfigEntryType.BOOLEAN,
                         default_value=True, label="Pause durch Stopp ersetzen", advanced=True),
@@ -236,11 +236,11 @@ class FrontierPlayer(Player):
                 if self.group.role == CLIENT:
                     raise FSError("Start playback on the native group leader")
                 renderer = await self._get_renderer(wait=True)
-                url, codec = await self._resolve_url(media)
-                live = self._is_live(media, url)
-                metadata = didl(media, url, codec, live=live)
                 if self._ma_media is not None:
                     await self._stop_dmr(renderer)
+                self._clear_media()
+                url, codec = await self._resolve_url(media)
+                metadata = self._transport_metadata(media, url, codec)
                 uri_attempted = True
                 await renderer.async_set_transport_uri(url, media.title or "Music Assistant", metadata)
                 if renderer._action("AVT", "SetPlayMode") is not None:
@@ -266,23 +266,30 @@ class FrontierPlayer(Player):
                         await self._stop_dmr(renderer)
                     except (FSError, UpnpError, TimeoutError):
                         self.logger.warning("Could not stop failed Frontier playback")
-                    self._clear_media()
-                    self._attr_playback_state = PlaybackState.IDLE
-                    self.update_state()
+                self._clear_media()
+                self._attr_playback_state = PlaybackState.IDLE
+                self.update_state()
                 raise PlayerCommandFailed(f"Frontier playback: {err}") from None
 
     async def enqueue_next_media(self, media):
         # Only MA's ordinary finite queue items use native SetNext.
         async with self._command_lock:
+            url = None
             try:
                 renderer = await self._get_renderer()
                 url, codec = await self._resolve_url(media)
-                if self._is_live(media, url):
+                relay = self.provider.wav_relays.get(url)
+                if self._is_live(media, url) or (relay and relay.live):
+                    self.provider.wav_relays.discard(url)
                     return
                 await renderer.async_set_next_transport_uri(url, media.title or "Music Assistant",
-                                                            didl(media, url, codec))
+                                                            self._transport_metadata(media, url, codec))
+                if self._next_media is not None:
+                    self.provider.wav_relays.discard(self._next_media.uri)
                 self._next_media = replace(media, uri=url)
-            except (FSError, UpnpError, TimeoutError) as err:
+            except (FSError, UpnpError, TimeoutError, ValueError) as err:
+                if url:
+                    self.provider.wav_relays.discard(url)
                 self.logger.warning("Native SetNext not accepted on %s: %s", self.radio_name, type(err).__name__)
                 self._attr_supported_features.discard(PlayerFeature.ENQUEUE)
                 self._attr_supported_features.discard(PlayerFeature.GAPLESS_PLAYBACK)
@@ -426,7 +433,7 @@ class FrontierPlayer(Player):
         if self.get_config_value("automatic_codec", True):
             return "auto"
         value = self.get_config_value(CONF_OUTPUT_CODEC, "flac")
-        return value if value in FIXED_CODECS else "flac"
+        return "mp3" if value == "aac" else value if value in FIXED_CODECS else "flac"
 
     async def _resolve_url(self, media):
         url = await self.mass.streams.resolve_stream_url(self.player_id, media)
@@ -437,24 +444,51 @@ class FrontierPlayer(Player):
         if not path.startswith(("/single/", "/flow/", "/source/")):
             return url, None
         preferred = self.get_config_value(CONF_FRONTIER_CODEC, self._legacy_codec())
-        codec = "flac"
-        if preferred in FIXED_CODECS:
-            codec = preferred
-        elif media.media_type == MediaType.RADIO:
-            codec = "mp3"
-        elif not path.startswith(("/flow/", "/source/")) and media.source_id and media.queue_item_id:
+        if preferred == "aac":  # migrate 2.10.16.8 settings; Block cannot play AAC
+            preferred = "mp3"
+        source = None
+        source_rate = None
+        if media.source_id and media.queue_item_id:
             item = self.mass.player_queues.get_item(media.source_id, media.queue_item_id)
             if item and item.streamdetails:
                 fmt = item.streamdetails.audio_format
                 source = fmt.codec_type if fmt.codec_type != ContentType.UNKNOWN else fmt.content_type
-                if source in (ContentType.AAC, ContentType.MP4A):
-                    codec = "aac"
-                elif source == ContentType.MP3:
-                    codec = "mp3"
-                # Unknown or potentially lossless sources remain FLAC.
+                source_rate = getattr(fmt, "sample_rate", None)
+        if preferred == "mp3" or source in (ContentType.AAC, ContentType.MP4A):
+            codec = "mp3"
+        elif preferred in ("flac", "wav"):
+            codec = preferred
+        elif source == ContentType.MP3 or (media.media_type == MediaType.RADIO and source != ContentType.FLAC):
+            # Unknown radio codec defaults to the compatible MP3 path.
+            codec = "mp3"
+        else:
+            codec = "flac"
+        grouped = self.group.role == SERVER and self.group.attached != 0
+        if grouped and codec == "flac":
+            codec = "wav"
+        if codec == "wav":
+            rate = 48000 if source_rate and source_rate >= 48000 else 44100
+            duration = None if self._is_live(media, url) else (
+                getattr(media, "stream_duration", None) or getattr(media, "duration", None)
+            )
+            # The rate is encoded in the internal PCM request so HEAD does not
+            # have to open the source just to know its WAV header and size.
+            pcm_path = path.rsplit(".", 1)[0] + f".pcm;frontier_rate={rate}"
+            upstream = urlunsplit(parts._replace(path=pcm_path))
+            relay = self.provider.wav_relays.create(
+                self.player_id, self.api.ip, upstream, rate, duration
+            )
+            self.logger.info("Frontier WAV: %s %d Hz / 24 bit stereo; %s length=%d group=%s",
+                             self.radio_name, rate, "live" if relay.live else "track", relay.size, grouped)
+            return relay.url, codec
         new_path = path.rsplit(".", 1)[0] + "." + codec
         self.logger.debug("Frontier output on %s: selection=%s codec=%s", self.radio_name, preferred, codec)
         return urlunsplit(parts._replace(path=new_path)), codec
+
+    def _transport_metadata(self, media, url, codec):
+        relay = self.provider.wav_relays.get(url)
+        return didl(media, url, codec, live=relay.live if relay else self._is_live(media, url),
+                    size=relay.size if relay else None)
 
     @staticmethod
     def _is_live(media, url):
@@ -469,6 +503,7 @@ class FrontierPlayer(Player):
             return False
         current = r.current_track_uri
         if self._next_media is not None and current == self._next_media.uri:
+            self.provider.wav_relays.discard(self._ma_media.uri)
             self._ma_media = self._next_media
             self._next_media = None
         elif current and current != self._ma_media.uri and not current.startswith(self.mass.streams.base_url + "/"):
@@ -581,6 +616,7 @@ class FrontierPlayer(Player):
         self._attr_playback_state = PlaybackState.IDLE
 
     def _clear_media(self):
+        self.provider.wav_relays.discard_player(self.player_id)
         self._ma_media = None
         self._next_media = None
         self._attr_current_media = None

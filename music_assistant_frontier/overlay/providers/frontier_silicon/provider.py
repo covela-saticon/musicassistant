@@ -16,6 +16,7 @@ from music_assistant.models.player_provider import PlayerProvider
 from .fsapi import FSAPI, FSError, endpoint_host, private_ip
 from .groups import CLIENT, SERVER, GroupState, change_members
 from .player import FrontierPlayer
+from .wav_relay import WavRelayManager
 
 
 def normalize(value: str) -> str:
@@ -41,10 +42,15 @@ class FrontierProvider(PlayerProvider):
         self.native_locations: dict[str, str] = {}
         self.discovery_lock = asyncio.Lock()
         self.group_lock = asyncio.Lock()
+        self.wav_relays = WavRelayManager(self.mass.streams, self.mass.http_session, self.logger)
         self.manual_hosts = []
         for host in str(self.config.get_value("hosts", "") or "").split(","):
             if host.strip():
                 self.manual_hosts.append(private_ip(host.strip()))
+
+    async def unload(self, is_removed=False):
+        await self.wav_relays.close()
+        await super().unload(is_removed)
 
     async def on_upnp_service_discovered(self, search_target, discovery_info):
         location = discovery_info.get("location")

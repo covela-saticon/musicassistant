@@ -1,6 +1,6 @@
 # Native Frontier – separate test app
 
-**Version:** 2.10.16.8. **App:** Music Assistant Frontier (slug
+**Version:** 2.10.16.9. **App:** Music Assistant Frontier (slug
 `music_assistant_covela_frontier`). The earlier stable app is not upgraded.
 Both server instances use the same host ports; stop all other Music Assistant
 server apps before starting this one. Do not copy or restore the older app's
@@ -18,15 +18,14 @@ database over this fresh app just to enable the new player provider.
    playback state, grouping and device-reported metadata. The player name
    remains the receiver's name; the native group name does not replace it.
 4. Confirm both standalone players can switch on/off, play a MA track, stop
-   and select native sources. On Block receivers, auto codec is on (FLAC for
-   lossless content, MP3 for MP3/radio, AAC for identified AAC); FLAC is 24-bit
-   with 44.1/48 kHz support. Flow mode off by default. Pause-as-stop on.
-   The visible **Frontier: Ausgabeformat** selector offers automatic, FLAC,
-   MP3, AAC and WAV. Stop playback before changing it; the next stream uses
-   the selected codec. A native group uses the physical leader's choice.
-   Set the same desired selection on both devices if either may become leader.
-   For a diagnosis of a silent group member with lossless music, test the same
-   title with MP3 first; change back to automatic afterwards if appropriate.
+   and select native sources. Use **Frontier: Ausgabeformat → Automatisch
+   (nach Quelle)** on both players. Lossless music uses FLAC24 when alone
+   and WAV24 when acting as a hardware group leader. MP3 remains MP3;
+   AAC is converted to MP3. Recognized FLAC radio stays lossless; unknown
+   radio formats default to MP3. Flow mode off by default, Pause-as-stop on.
+   A fixed FLAC selection still uses WAV in a native group; fixed WAV also
+   enables the WAV relay standalone. The old AAC option is mapped to MP3.
+   Stop playback before changing the format.
 5. Under MA's built-in **Sync Group Player** create a saved group with just
    these Frontier players. Do not create a Universal Group. The native
    provider issues hardware create/add/remove/destroy commands via FSAPI,
@@ -39,6 +38,24 @@ database over this fresh app just to enable the new player provider.
    each device separately; replay the same saved MA group.
 7. Test external device Spotify Connect, MA Spotify Connect, Tidal, radio,
    NFS, native inputs and a natural/skip title transition separately.
+
+## Native WAV compatibility
+
+A standard 44-byte PCM RIFF header, stereo 24-bit, 44.1 or 48 kHz
+(as known from the source; 44.1 kHz when unavailable), HTTP and DIDL
+`audio/x-wav`, Content-Length and byte Range mirror the successful
+hardware test. Only the physical leader can GET the URI; HEAD does not
+claim a source. The relay uses the same normal MA PCM streaming path
+and pacing, not a second media provider request per retry. It keeps
+up to 60 seconds of PCM (about 17 MiB) and permits a 25-second reconnect
+window; a missing old Range or arbitrary forward seek is refused.
+Finite WAV length is calculated from available MA duration metadata,
+not measured sample count; a short natural EOF of at most one second
+is padded, substantial mismatches log a warning. A live WAV declares
+one hour, as in the direct test; a full hour and rollover have not been
+verified. Unknown-length chunked WAV failed the device test.
+Run real device tests for local FLAC, Tidal, Spotify Connect, FLAC radio,
+track changes and repeat switching between group and individual playback.
 
 ## Boundaries and rollback
 

@@ -3,7 +3,7 @@
 import asyncio
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from xml.etree import ElementTree as ET
 
 from music_assistant.providers.frontier_silicon.fsapi import parse, decode_value, decode_list, FSAPI, FSError
@@ -104,33 +104,55 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(xml.find(".//d:res",ns).get("protocolInfo"),"http-get:*:audio/flac:*")
         live=ET.fromstring(didl(media,"http://example.test/t.flac","flac",live=True))
         self.assertIsNone(live.find(".//d:res",ns).get("duration"))
+        wav=ET.fromstring(didl(media,"http://example.test/t.wav","wav",size=6615044))
+        self.assertEqual(wav.find(".//d:res",ns).get("size"),"6615044")
+        self.assertEqual(wav.find(".//d:res",ns).get("protocolInfo"),"http-get:*:audio/x-wav:*")
 
     async def test_codec_selection(self):
         from music_assistant_models.enums import ContentType, MediaType
         base = "http://ma.test:8097"
-        media = SimpleNamespace(media_type=MediaType.TRACK, source_id="queue", queue_item_id="track")
-        fmt = SimpleNamespace(codec_type=ContentType.FLAC, content_type=ContentType.FLAC)
+        media = SimpleNamespace(media_type=MediaType.TRACK, source_id="queue", queue_item_id="track",
+                                duration=123, stream_duration=123)
+        fmt = SimpleNamespace(codec_type=ContentType.FLAC, content_type=ContentType.FLAC, sample_rate=44100)
         values = {"frontier_codec": "auto"}
+        relay = SimpleNamespace(url=base + "/frontier-wav/token.wav", live=False, size=32545844)
+        create = Mock(return_value=relay)
         p = SimpleNamespace(
             mass=SimpleNamespace(streams=SimpleNamespace(base_url=base, resolve_stream_url=AsyncMock()),
                                  player_queues=SimpleNamespace(get_item=lambda *_: SimpleNamespace(
                                      streamdetails=SimpleNamespace(audio_format=fmt)))),
-            player_id="player", radio_name="Radio", logger=SimpleNamespace(debug=lambda *a: None),
+            player_id="player", radio_name="Radio", logger=SimpleNamespace(debug=lambda *a: None, info=lambda *a: None),
+            group=GroupState(0, None), api=SimpleNamespace(ip="192.168.7.40"),
+            provider=SimpleNamespace(wav_relays=SimpleNamespace(create=create, get=lambda _: relay)),
             get_config_value=lambda key, default=None: values.get(key, default),
         )
         p._legacy_codec = lambda: FrontierPlayer._legacy_codec(p)
-        p.mass.streams.resolve_stream_url.return_value = base + "/single/session/queue/track/player.flac?x=1"
+        p._is_live = FrontierPlayer._is_live
+        single = base + "/single/session/queue/track/player"
+        p.mass.streams.resolve_stream_url.return_value = single + ".flac?x=1"
         async def resolve():
             return await FrontierPlayer._resolve_url(p, media)
-        self.assertEqual(await resolve(), (base + "/single/session/queue/track/player.flac?x=1", "flac"))
-        for codec in ("mp3", "aac", "wav", "flac"):
-            values["frontier_codec"] = codec
-            self.assertEqual(await resolve(), (base + f"/single/session/queue/track/player.{codec}?x=1", codec))
-        values["frontier_codec"] = "auto"
+        self.assertEqual(await resolve(), (single + ".flac?x=1", "flac"))
+        p.group = GroupState(2, "group", attached=1)
+        self.assertEqual(await resolve(), (relay.url, "wav"))
+        create.assert_called_with("player", p.api.ip, single + ".pcm;frontier_rate=44100?x=1", 44100, 123)
+        fmt.sample_rate = 48000
+        self.assertEqual((await resolve())[1], "wav")
+        create.assert_called_with("player", p.api.ip, single + ".pcm;frontier_rate=48000?x=1", 48000, 123)
+        for source in (ContentType.AAC, ContentType.MP4A, ContentType.MP3):
+            fmt.codec_type = source
+            self.assertEqual(await resolve(), (single + ".mp3?x=1", "mp3"))
+        fmt.codec_type = ContentType.FLAC
         media.media_type = MediaType.RADIO
-        self.assertEqual((await resolve())[1], "mp3")
-        values["frontier_codec"] = "flac"
+        self.assertEqual((await resolve())[1], "wav")
+        create.assert_called_with("player", p.api.ip, single + ".pcm;frontier_rate=48000?x=1", 48000, None)
+        p.group = GroupState(0, None)
         self.assertEqual((await resolve())[1], "flac")
+        fmt.codec_type = ContentType.UNKNOWN
+        fmt.content_type = ContentType.UNKNOWN
+        self.assertEqual((await resolve())[1], "mp3")
+        values["frontier_codec"] = "aac"
+        self.assertEqual((await resolve())[1], "mp3")
         media.media_type = MediaType.FLOW_STREAM
         p.mass.streams.resolve_stream_url.return_value = base + "/flow/session/queue/player.flac"
         values["frontier_codec"] = "mp3"
@@ -140,10 +162,28 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         entries = await FrontierPlayer.get_config_entries(p)
         entry = next(e for e in entries if e.key == "frontier_codec")
         self.assertFalse(entry.advanced)
-        self.assertEqual([o.value for o in entry.options], ["auto", "flac", "mp3", "aac", "wav"])
+        self.assertEqual([o.value for o in entry.options], ["auto", "flac", "mp3", "wav"])
         del values["frontier_codec"]
         values.update(automatic_codec=False, output_codec="aac")
-        self.assertEqual(p._legacy_codec(), "aac")
+        self.assertEqual(p._legacy_codec(), "mp3")
+
+    async def test_patched_audio_format(self):
+        from music_assistant.controllers.streams.audio import StreamsAudio
+        from music_assistant_models.enums import ContentType, MediaType
+        audio = object.__new__(StreamsAudio)
+        audio._get_output_channels = lambda *a: "stereo"
+        p = SimpleNamespace(provider=SimpleNamespace(domain="frontier_silicon"), player_id="radio",
+                            get_supported_sample_rates=lambda: [(44100, 24), (48000, 24)])
+        for rate in (44100, 48000):
+            fmt = await audio.get_output_format(
+                f"pcm;frontier_rate={rate}", p, 44100, 16, MediaType.RADIO)
+            self.assertTrue(fmt.content_type.is_pcm())
+            self.assertEqual((fmt.sample_rate, fmt.bit_depth, fmt.channels), (rate, 24, 2))
+        fmt = await audio.get_output_format("flac", p, 44100, 16, MediaType.RADIO)
+        self.assertEqual(fmt.bit_depth, 24)
+        p.provider.domain = "dlna"
+        fmt = await audio.get_output_format("flac", p, 44100, 16, MediaType.TRACK)
+        self.assertEqual(fmt.bit_depth, 16)
 
     def test_actual_ma_api(self):
         from music_assistant_models.enums import MediaType, PlayerFeature

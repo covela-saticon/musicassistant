@@ -1,3 +1,12 @@
+# 2.10.16.9 – Native group lossless WAV
+
+* Direct hardware tests: canonical 24-bit stereo PCM WAV with exact HTTP length worked on both Block radios; an open/chunked WAV did not. A one-hour declared WAV played on both over a 35-second trial with a Range reconnection.
+* Automatic output: lossless standalone FLAC24, lossless group WAV24, MP3/AAC as MP3. Known FLAC radio remains lossless. Unknown radio codec falls back to MP3; legacy AAC selector migrates to MP3.
+* One renderer URI and one normal MA PCM source per WAV playback. Canonical PCM tag 1, 44.1/48 kHz, MIME audio/x-wav, fixed length, DIDL size, HEAD without source claim, and byte-exact bounded Range replay (60 seconds, 25-second disconnected grace).
+* Finite length uses MA duration metadata; a discrepancy of up to one second on short EOF is padded, larger mismatch logged. Live WAV has a one-hour declaration; continuous multi-hour playback and MA-integrated audio quality must be verified on hardware.
+* Native grouping, metadata on URI handoff, FSAPI controls and previous app remain isolated. No new firmware, parallel member streams or independent clock manipulation.
+* Includes HTTP reconnect, source serialization, codec selection, PCM format, and RIFF regression checks.
+
 # 2.10.16.8 – Frontier output diagnostic
 
 * Visible single selector **Frontier: Ausgabeformat**: automatic, FLAC, MP3, AAC, WAV. Native group uses the leader's selection.

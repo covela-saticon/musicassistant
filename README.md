@@ -1,8 +1,8 @@
-# Music Assistant Frontier 2.10.16.8
+# Music Assistant Frontier 2.10.16.9
 
 Separate Home Assistant app based on unmodified Music Assistant 2.10.16,
-apart from the new native player provider and one provider-scoped FLAC output
-bit-depth adaptation. No Universal Group/Spotify Connect/Gateway patches from
+apart from the new native player provider and provider-scoped 24-bit FLAC/PCM output
+adaptation and a resumable WAV relay for hardware groups. No Universal Group/Spotify Connect/Gateway patches from
 the former Covela app. Old apps and their data remain unchanged.
 
 Repository URL:

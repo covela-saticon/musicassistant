@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from xml.sax.saxutils import escape, quoteattr
 
-MIME = {"flac": "audio/flac", "mp3": "audio/mpeg", "aac": "audio/aac", "wav": "audio/wav"}
+MIME = {"flac": "audio/flac", "mp3": "audio/mpeg", "aac": "audio/aac", "wav": "audio/x-wav"}
 
 
-def didl(media, url: str, codec: str | None = None, *, live: bool = False) -> str:
+def didl(media, url: str, codec: str | None = None, *, live: bool = False, size: int | None = None) -> str:
     duration = getattr(media, "stream_duration", None) or media.duration
     is_track = bool(duration and not live)
     title = media.title or "Music Assistant"
@@ -17,6 +17,8 @@ def didl(media, url: str, codec: str | None = None, *, live: bool = False) -> st
     if is_track:
         ms = round(float(duration) * 1000)
         res = f' duration="{ms // 3600000}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02}.{ms % 1000:03}"'
+    if size is not None:
+        res += f' size="{size}"'
     fields = [f"<dc:title>{escape(title)}</dc:title>"]
     if media.artist:
         fields.extend([

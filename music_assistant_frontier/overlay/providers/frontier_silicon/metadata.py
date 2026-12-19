@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+import time
 from xml.sax.saxutils import escape, quoteattr
 
 MIME = {"flac": "audio/flac", "mp3": "audio/mpeg", "aac": "audio/aac", "wav": "audio/x-wav"}
@@ -37,3 +39,63 @@ def didl(media, url: str, codec: str | None = None, *, live: bool = False, size:
             'xmlns:dc="http://purl.org/dc/elements/1.1/" '
             'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
             f'<item id={item_id} parentID="0" restricted="1">' + "".join(fields) + "</item></DIDL-Lite>")
+
+
+def spotify_start_snapshot(mass, media):
+    """Read only the exact Spotify AudioSource session, without claiming audio.
+
+    MA 2.10.16 starts a source with its display name. Metadata may already
+    have been reported to its session or may only be in the daemon cache.
+    Never resolve stream details or start/restart a Spotify or WAV stream.
+    Returns (media copy, diagnostic origin, known track duration).
+    """
+    owner = getattr(media, "source_id", None)
+    token = getattr(media, "queue_session_id", None)
+    if not owner or not token:
+        return media, "not a selected source", None
+    session = mass.players.get_audio_source_session(owner)
+    if not session or session.playback_session_id != token:
+        return media, "no matching source session", None
+    provider = mass.get_provider(session.provider_instance_id)
+    if provider is None or provider.domain != "spotify_connect":
+        return media, "not Spotify Connect", None
+
+    def valid(meta):
+        uri = getattr(meta, "uri", None)
+        title = getattr(meta, "title", None)
+        return (isinstance(uri, str) and uri.startswith(("spotify:track:", "spotify:episode:"))
+                and isinstance(title, str) and bool(title.strip()))
+
+    meta = session.stream_metadata
+    origin = "session"
+    if not valid(meta):
+        # The pinned Spotify provider retains the last normalized METADATA
+        # event even before the initial HTTP request claims the source.
+        # Only read this cache while its own active daemon targets this owner.
+        daemon = getattr(provider, "_daemons", {}).get(session.source_id)
+        if (daemon is None or not daemon.playing or not daemon.spotify_session_active
+                or daemon.stop_called or daemon.active_player_id != owner
+                or daemon.in_use_by_player not in (None, owner)):
+            return media, "Spotify metadata not yet available", None
+        meta = daemon.stream_metadata
+        origin = "active daemon cache"
+        # Avoid displaying a previous session's old track on a new handoff.
+        stamp = getattr(meta, "elapsed_time_last_updated", None)
+        if not valid(meta) or not isinstance(stamp, (float, int)) or not (0 <= time.time() - stamp <= 30):
+            return media, "Spotify metadata not yet available", None
+
+    def xml_text(value):
+        if not isinstance(value, str):
+            return None
+        result = "".join(c for c in value if c in "\t\n\r" or
+                         0x20 <= ord(c) <= 0xD7FF or 0xE000 <= ord(c) <= 0xFFFD
+                         or 0x10000 <= ord(c) <= 0x10FFFF)
+        return result or None
+
+    title = xml_text(meta.title)
+    if not title:
+        return media, "Spotify metadata not yet available", None
+    # Duration and stream_duration are deliberately NOT replaced on the wire:
+    # this remains audioBroadcast with the existing live resource/size.
+    return replace(media, title=title, artist=xml_text(meta.artist),
+                   album=xml_text(meta.album), image_url=xml_text(meta.image_url)), origin, meta.duration

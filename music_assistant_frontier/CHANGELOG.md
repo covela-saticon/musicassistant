@@ -1,3 +1,9 @@
+# 2.10.16.12 – Initial Spotify Connect metadata
+
+* Read the current Spotify AudioSource session (or the fresh, active daemon metadata cache before stream claim) at the initial Frontier URI handoff. Include title, artist, album and artwork in the existing DIDL.
+* Keep the live audioBroadcast class, resource URI, size and omitted resource duration unchanged. The native display's track duration and in-stream title updates are not solved by this change; no extra SetAVTransportURI, SetNext, pause or stop.
+* No changes to Tidal, local tracks, radio, PCM/FLAC routing, WAV relay, native AudioSync or other applications.
+
 # 2.10.16.11 – Native group WAV bandwidth compatibility
 
 * Hardware logs from .10: 44.1 kHz/24-bit WAV delivery averaged about 2 Mbit/s despite 62.94 seconds of queued audio and zero waits for PCM. 48 kHz/24-bit WAV did not start and the group became idle; the exact hardware limit remains unproven.

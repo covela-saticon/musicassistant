@@ -23,7 +23,7 @@ from music_assistant.models.player import Player
 
 from .fsapi import FSError, endpoint_host
 from .groups import CLIENT, SERVER, GroupState, read_group, same_group
-from .metadata import didl
+from .metadata import didl, spotify_start_snapshot
 
 BASE_FEATURES = {PlayerFeature.POWER, PlayerFeature.VOLUME_SET, PlayerFeature.VOLUME_MUTE,
                  PlayerFeature.PAUSE}
@@ -240,9 +240,19 @@ class FrontierPlayer(Player):
                     await self._stop_dmr(renderer)
                 self._clear_media()
                 url, codec = await self._resolve_url(media)
-                metadata = self._transport_metadata(media, url, codec)
+                handoff_media = media
+                if media.media_type == MediaType.AUDIO_SOURCE:
+                    try:
+                        handoff_media, origin, track_duration = spotify_start_snapshot(self.mass, media)
+                        self.logger.debug("Frontier Spotify initial metadata: %s; title=%s; duration=%s (not declared on live URI)",
+                                          origin, handoff_media.title, track_duration)
+                    except (AttributeError, TypeError, ValueError):
+                        # Metadata is best-effort; do not make a playing source
+                        # fail merely because its metadata is not yet available.
+                        self.logger.debug("Frontier source metadata snapshot unavailable", exc_info=True)
+                metadata = self._transport_metadata(handoff_media, url, codec)
                 uri_attempted = True
-                await renderer.async_set_transport_uri(url, media.title or "Music Assistant", metadata)
+                await renderer.async_set_transport_uri(url, handoff_media.title or "Music Assistant", metadata)
                 if renderer._action("AVT", "SetPlayMode") is not None:
                     try:
                         await renderer.async_set_play_mode(PlayMode.NORMAL)

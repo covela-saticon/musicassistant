@@ -1,6 +1,8 @@
 """Offline regression checks for actual native group transactions and DIDL."""
 
 import asyncio
+import time
+from dataclasses import dataclass
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock
@@ -8,7 +10,7 @@ from xml.etree import ElementTree as ET
 
 from music_assistant.providers.frontier_silicon.fsapi import parse, decode_value, decode_list, FSAPI, FSError
 from music_assistant.providers.frontier_silicon.groups import GroupState, change_members, native_udn, read_group
-from music_assistant.providers.frontier_silicon.metadata import didl
+from music_assistant.providers.frontier_silicon.metadata import didl, spotify_start_snapshot
 from music_assistant.providers.frontier_silicon.player import FrontierPlayer
 from music_assistant.providers.frontier_silicon.provider import FrontierProvider
 
@@ -107,6 +109,53 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         wav=ET.fromstring(didl(media,"http://example.test/t.wav","wav",size=6615044))
         self.assertEqual(wav.find(".//d:res",ns).get("size"),"6615044")
         self.assertEqual(wav.find(".//d:res",ns).get("protocolInfo"),"http-get:*:audio/x-wav:*")
+
+    def test_spotify_start_metadata_preserves_live_transport(self):
+        from music_assistant_models.enums import MediaType
+        from music_assistant_models.player import PlayerMedia
+        media = PlayerMedia(uri="spotify_connect://source", media_type=MediaType.AUDIO_SOURCE,
+                            source_id="owner", queue_session_id="session", title="Spotify Connect")
+        meta = SimpleNamespace(uri="spotify:track:abc", title="Title & <More>", artist="Artist",
+                               album="Album", image_url="http://example.test/cover.jpg",
+                               duration=215, elapsed_time_last_updated=int(time.time()))
+        source = SimpleNamespace(playback_session_id="session", provider_instance_id="spotify",
+                                 source_id="daemon", stream_metadata=meta)
+        daemon = SimpleNamespace(playing=True, spotify_session_active=True, stop_called=False,
+                                 active_player_id="owner", in_use_by_player=None, stream_metadata=meta)
+        provider = SimpleNamespace(domain="spotify_connect", _daemons={"daemon": daemon})
+        mass = SimpleNamespace(players=SimpleNamespace(get_audio_source_session=Mock(return_value=source)),
+                               get_provider=Mock(return_value=provider))
+        out, origin, duration = spotify_start_snapshot(mass, media)
+        self.assertEqual((origin, duration), ("session", 215))
+        self.assertEqual((out.title, out.artist, out.album, out.image_url),
+                         (meta.title, meta.artist, meta.album, meta.image_url))
+        self.assertEqual((out.uri, out.media_type, out.source_id, out.queue_session_id, out.duration),
+                         (media.uri, media.media_type, media.source_id, media.queue_session_id, media.duration))
+        self.assertEqual(media.title, "Spotify Connect")
+        ns = {"u":"urn:schemas-upnp-org:metadata-1-0/upnp/", "d":"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"}
+        url = "http://ma.test/frontier-wav/token.wav"
+        before = ET.fromstring(didl(media, url, "wav", live=True, size=635040044))
+        after = ET.fromstring(didl(out, url, "wav", live=True, size=635040044))
+        self.assertEqual(before.find(".//d:res", ns).attrib, after.find(".//d:res", ns).attrib)
+        self.assertEqual(after.find(".//d:res", ns).text, url)
+        self.assertEqual(after.find(".//u:class", ns).text, "object.item.audioItem.audioBroadcast")
+        self.assertIsNone(after.find(".//d:res", ns).get("duration"))
+        self.assertEqual(after.find(".//u:artist", ns).text, meta.artist)
+        self.assertEqual(after.find(".//u:albumArtURI", ns).text, meta.image_url)
+        # New selection before MA has attached reported metadata.
+        source.stream_metadata = None
+        self.assertEqual(spotify_start_snapshot(mass, media)[1], "active daemon cache")
+        daemon.active_player_id = "other"
+        self.assertIs(spotify_start_snapshot(mass, media)[0], media)
+        daemon.active_player_id = "owner"
+        meta.elapsed_time_last_updated -= 300
+        self.assertIs(spotify_start_snapshot(mass, media)[0], media)
+        source.playback_session_id = "different"
+        self.assertIs(spotify_start_snapshot(mass, media)[0], media)
+        source.playback_session_id = "session"
+        source.stream_metadata = meta
+        provider.domain = "airplay"
+        self.assertIs(spotify_start_snapshot(mass, media)[0], media)
 
     async def test_codec_selection(self):
         from music_assistant_models.enums import ContentType, MediaType

@@ -1,6 +1,6 @@
 # Native Frontier – separate test app
 
-**Version:** 2.10.16.11. **App:** Music Assistant Frontier (slug
+**Version:** 2.10.16.12. **App:** Music Assistant Frontier (slug
 `music_assistant_covela_frontier`). The earlier stable app is not upgraded.
 Both server instances use the same host ports; stop all other Music Assistant
 server apps before starting this one. Do not copy or restore the older app's
@@ -90,3 +90,7 @@ No clock/debug commands or firmware changes. The implementation is not an
 UNDOK UI copy. For returning to the former app, stop MA Frontier, dissolve
 a remaining native group in MA or UNDOK if necessary, and start the unchanged
 old app. No data migration is performed.
+
+## Spotify Connect metadata (.12)
+
+No new settings. Initial title, artist, album and artwork are sent when available. Start Spotify Connect on a player or native group; enable DEBUG to inspect `Frontier Spotify initial metadata`. The current stream is not restarted to refresh the display. Hardware display acceptance, live track duration and subsequent title changes remain to be tested.

@@ -1,6 +1,6 @@
 # Native Frontier – separate test app
 
-**Version:** 2.10.16.12. **App:** Music Assistant Frontier (slug
+**Version:** 2.10.16.13. **App:** Music Assistant Frontier (slug
 `music_assistant_covela_frontier`). The earlier stable app is not upgraded.
 Both server instances use the same host ports; stop all other Music Assistant
 server apps before starting this one. Do not copy or restore the older app's
@@ -94,3 +94,7 @@ old app. No data migration is performed.
 ## Spotify Connect metadata (.12)
 
 No new settings. Initial title, artist, album and artwork are sent when available. Start Spotify Connect on a player or native group; enable DEBUG to inspect `Frontier Spotify initial metadata`. The current stream is not restarted to refresh the display. Hardware display acceptance, live track duration and subsequent title changes remain to be tested.
+
+## Paused native Spotify and grouping (.13)
+
+A verified paused standalone native Spotify source can join a native group without a redundant FSAPI Stop. Other source types, active playback and MA-owned playback retain the normal Stop behavior.

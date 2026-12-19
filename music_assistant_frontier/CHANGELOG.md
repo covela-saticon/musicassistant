@@ -1,3 +1,9 @@
+# 2.10.16.13 – Paused native Spotify group join
+
+* User hardware log: group formation failed before MA Spotify playback, because an independently paused native Spotify source returned FS_FAIL to play.control=0. The affected Block reported sys.mode=1 (Spotify), play.status=3 (paused), group.state=0.
+* Only the group preparation step now skips Stop when the device has no MA-owned media and fresh FSAPI readbacks confirm that the currently selected source ID is Spotify and playback is paused. Other stops still require the existing behavior; actual hardware group membership is still verified.
+* All audio formats, buffering, Spotify metadata of .12, normal Stop, Tidal and local playback remain unchanged.
+
 # 2.10.16.12 – Initial Spotify Connect metadata
 
 * Read the current Spotify AudioSource session (or the fresh, active daemon metadata cache before stream claim) at the initial Frontier URI handoff. Include title, artist, album and artwork in the existing DIDL.

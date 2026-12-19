@@ -96,6 +96,39 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(FSError):
             native_udn(rows,"192.168.1.3")
 
+    async def test_native_spotify_paused_group_join(self):
+        states = {"sys.mode": 7, "play.status": 3}
+        player = SimpleNamespace(
+            _command_lock=asyncio.Lock(), _ma_media=None,
+            radio_name="kitchen", logger=Mock(), update_state=Mock(),
+            api=SimpleNamespace(list=AsyncMock(return_value=[
+                {"key":"7","id":"Spotify","label":"Spotify"},
+                {"key":"0","id":"IR","label":"Internet Radio"}])),
+            _optional=AsyncMock(side_effect=lambda node: states[node]),
+            _stop_locked=AsyncMock(),
+        )
+        player._native_spotify_paused = lambda: FrontierPlayer._native_spotify_paused(player)
+        await FrontierPlayer.stop_for_group(player)
+        player._stop_locked.assert_not_awaited()
+        # A paused non-Spotify source must still use the existing stop.
+        states["sys.mode"] = 0
+        await FrontierPlayer.stop_for_group(player)
+        self.assertEqual(player._stop_locked.await_count, 1)
+        # Native Spotify actually playing also needs the existing stop.
+        states.update({"sys.mode":7, "play.status":2})
+        await FrontierPlayer.stop_for_group(player)
+        self.assertEqual(player._stop_locked.await_count, 2)
+        # MA-owned playback never takes the native Spotify exception.
+        states["play.status"] = 3
+        player._ma_media = object()
+        await FrontierPlayer.stop_for_group(player)
+        self.assertEqual(player._stop_locked.await_count, 3)
+        player._ma_media = None
+        # Unknown capabilities must fail closed to the existing stop.
+        player.api.list.side_effect = FSError("unavailable")
+        await FrontierPlayer.stop_for_group(player)
+        self.assertEqual(player._stop_locked.await_count, 4)
+
     def test_metadata(self):
         media=SimpleNamespace(title="A & B",artist="Ärtist",album="Record",image_url="http://example.test/a?x=1&y=2",
                               duration=257,stream_duration=256.25,queue_item_id="song")

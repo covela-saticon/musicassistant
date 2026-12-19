@@ -323,7 +323,36 @@ class FrontierPlayer(Player):
                 raise PlayerCommandFailed(f"Frontier stop: {err}") from None
 
     async def stop_for_group(self):
-        await self.stop()
+        # A standalone, paused native Spotify source is already quiescent.
+        # The Block rejects FSAPI Stop in this state; a successful stop of
+        # active audio is still required for every other source.
+        async with self._command_lock:
+            try:
+                if self._ma_media is None and await self._native_spotify_paused():
+                    self.logger.debug("Frontier group: %s already paused in native Spotify; no Stop needed",
+                                      self.radio_name)
+                    return
+                await self._stop_locked()
+                self.update_state()
+            except (FSError, UpnpError, TimeoutError) as err:
+                raise PlayerCommandFailed(f"Frontier stop: {err}") from None
+
+    async def _native_spotify_paused(self):
+        if await self._optional("play.status") != 3:
+            return False
+        mode = await self._optional("sys.mode")
+        if mode is None:
+            return False
+        try:
+            rows = await self.api.list("sys.caps.validModes")
+        except FSError:
+            return False
+        # Resolve the source ID dynamically rather than hard-coding mode 1.
+        if not any(str(row.get("key")) == str(mode)
+                   and str(row.get("id", "")).casefold() == "spotify" for row in rows):
+            return False
+        return (await self._optional("sys.mode") == mode
+                and await self._optional("play.status") == 3)
 
     async def next_track(self):
         await self._transport("next")

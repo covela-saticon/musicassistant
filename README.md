@@ -1,4 +1,4 @@
-# Music Assistant Frontier 2.10.16.14
+# Music Assistant Frontier 2.10.16.15
 
 Separate Home Assistant app based on unmodified Music Assistant 2.10.16,
 apart from the new native player provider and provider-scoped FLAC24 and WAV16/24 PCM output

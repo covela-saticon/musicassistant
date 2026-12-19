@@ -1,3 +1,13 @@
+# 2.10.16.15 – Continuous Spotify Connect for long-term listening
+
+- Remove both Spotify-specific receiver metadata experiments (.12 initial
+  snapshot and .14 WAV segment switching), including the optional switch.
+- Restore the original continuous PCM relay and ordinary DIDL handoff.
+- Keep the .13 paused native Spotify group join fix, native multiroom,
+  codec selection, finite-track SetNext and standard MA Spotify Connect.
+- No changes to Tidal, radio, local playback, or standard MA metadata.
+- Radio-to-Spotify takeover is a separate unresolved issue; not changed.
+
 # 2.10.16.14 – Optional Spotify Connect metadata transitions (WAV)
 
 - Default continuous audio is unchanged.

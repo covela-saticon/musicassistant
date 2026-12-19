@@ -1,6 +1,6 @@
 # Native Frontier – separate test app
 
-**Version:** 2.10.16.14. **App:** Music Assistant Frontier (slug
+**Version:** 2.10.16.15. **App:** Music Assistant Frontier (slug
 `music_assistant_covela_frontier`). The earlier stable app is not upgraded.
 Both server instances use the same host ports; stop all other Music Assistant
 server apps before starting this one. Do not copy or restore the older app's
@@ -74,18 +74,8 @@ track changes and repeat switching between group and individual playback.
 Metadata is sent with the initial (or standard next) URI in simple DIDL-Lite
 with track duration, performer, album and art where available. FSAPI metadata
 is read from the receiver; the firmware does not expose a verified metadata-only
-write. Continuous MA Spotify Connect remains the default. On the physical group leader,
-enable **Spotify Connect: Metadaten bei Titelwechsel (WAV)** to opt into new
-DIDL at track boundaries: the native SetNext action cues a new WAV URI and
-the single upstream PCM request continues into it. Restart playback after
-changing the setting. The option applies only to Spotify Connect when WAV
-is already selected (automatic group WAV16 or explicit standalone WAV24);
-it does not force any codec. Title, artist, album and art are passed where
-available; no duration is asserted. The LAN tests confirmed both current
-URI and title/artist/album changes on the master, but both tests had a short
-audible gap. Firmware client buffering/recue is expected, and cover display
-plus metadata-to-audio alignment are not yet hardware-verified. A rejected
-SetNext leaves the current stream continuous. No same-URI refresh or forced ICY. The standard MA Spotify Connect and
+write. Spotify Connect uses the original continuous playback and standard MA source name on the receiver. The optional Spotify-specific receiver metadata snapshots and segmented-WAV title transitions have been removed for long-term listening tests. Metadata inside MA remains standard. No same-URI refresh,
+forced ICY or early Spotify pre-cue. The standard MA Spotify Connect and
 queue management are retained instead of porting previous custom overrides.
 Native group source compatibility and audible synchrony remain hardware
 acceptance criteria: a known non-streamable source is refused; no second

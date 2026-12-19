@@ -1,7 +1,7 @@
 """One MA PCM response, one Frontier renderer, resumable canonical RIFF/WAVE.
 
 The firmware distributes the audio. The relay never contacts an individual
-group member or changes the MA source/pacing. HEAD is side-effect free.
+group member. MA supplies one ordinary PCM stream; HEAD is side-effect free.
 """
 from __future__ import annotations
 
@@ -18,7 +18,13 @@ from aiohttp import ClientError, ClientTimeout, web
 MIME = "audio/x-wav"
 LIVE_SECONDS = 3600  # hardware-tested declaration, not a proven indefinite stream
 REPLAY_SECONDS = 60
-AHEAD_SECONDS = 2
+# Buffer bytes, not a playback-speed throttle. The renderer pulls at its
+# own pace; only finite memory and HTTP backpressure limit the relay.
+PREFETCH_BYTES = 16 * 1024 * 1024
+# A realtime source cannot burst ahead of audio it has not received yet.
+# Bank a small jitter reserve once, then serve immediately on demand.
+LIVE_START_SECONDS = 3
+LIVE_START_TIMEOUT = 6
 RECONNECT_SECONDS = 25
 CHUNK = 64 * 1024
 
@@ -109,7 +115,10 @@ class WavRelay:
         self.rate = rate
         self.live = duration is None
         self.size = wave_size(rate, duration)
-        self.buffer = ReplayBuffer(wave_header(rate, self.size), rate * 6 * REPLAY_SECONDS)
+        self.prefetch_bytes = PREFETCH_BYTES
+        self.buffer = ReplayBuffer(
+            wave_header(rate, self.size), rate * 6 * REPLAY_SECONDS + self.prefetch_bytes
+        )
         self.path = "/frontier-wav/" + uuid4().hex + ".wav"
         self.url = manager.streams.base_url + self.path
         self.changed = asyncio.Condition()
@@ -121,6 +130,7 @@ class WavRelay:
         self.done = False
         self.closed = False
         self.failed = False
+        self.max_source_wait = 0.0
         self.unregister = manager.streams.register_dynamic_route(self.path, self.serve)
         self.logger = manager.logger
 
@@ -145,19 +155,44 @@ class WavRelay:
             self.logger.debug("Frontier WAV reconnect window expired for %s", self.player_id)
             self.manager.discard(self.url)
 
+    def _has_room(self, size: int) -> bool:
+        return self.reader is not None and (
+            self.buffer.end - max(self.cursor, len(self.buffer.header)) + size
+            <= self.prefetch_bytes
+        )
+
     async def _wait_for_room(self):
         async with self.changed:
-            await self.changed.wait_for(
-                lambda: self.closed or (
-                    self.reader is not None
-                    and self.buffer.end - self.cursor <= self.rate * 6 * AHEAD_SECONDS
-                )
-            )
+            await self.changed.wait_for(lambda: self.closed or self._has_room(CHUNK))
 
     async def _append(self, data: bytes):
         async with self.changed:
+            # Re-check after the async upstream read: a reconnect may have
+            # moved the active reader backwards meanwhile. Never overwrite
+            # unread PCM even if the request changed during that read.
+            await self.changed.wait_for(lambda: self.closed or self._has_room(len(data)))
+            if self.closed:
+                return
             self.buffer.append(data)
             self.changed.notify_all()
+
+    async def _prime_live(self, start: int, end: int):
+        """One short initial reserve for sender-paced live PCM, not a rate limit."""
+        target = len(self.buffer.header) + self.rate * 6 * LIVE_START_SECONDS
+        if not self.live or start != 0 or self.high_water or end + 1 < target:
+            return
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        async with self.changed:
+            try:
+                await asyncio.wait_for(self.changed.wait_for(
+                    lambda: self.closed or self.done or self.buffer.end >= target
+                ), LIVE_START_TIMEOUT)
+            except TimeoutError:
+                pass  # do not indefinitely delay startup if the source is slow
+        self.logger.debug("Frontier WAV live opening reserve for %s: %.2fs of audio after %.2fs",
+                          self.player_id, (self.buffer.end - len(self.buffer.header)) / (self.rate * 6),
+                          loop.time() - began)
 
     async def _produce(self):
         try:
@@ -183,7 +218,10 @@ class WavRelay:
                             await self._wait_for_room()
                         if self.closed:
                             break
+                        loop = asyncio.get_running_loop()
+                        read_started = loop.time()
                         data = await source.content.read(CHUNK)
+                        self.max_source_wait = max(self.max_source_wait, loop.time() - read_started)
                         if not data:
                             break
                         remaining = self.size - self.buffer.end
@@ -271,23 +309,45 @@ class WavRelay:
         self.logger.debug("Frontier WAV GET for %s offset=%d replay=%s", self.player_id, start, start < self.high_water)
         resp = web.StreamResponse(status=status, headers=headers)
         pos = start
+        loop = asyncio.get_running_loop()
+        report_at = loop.time() + 15
+        last_report_pos = start
+        max_data_wait = max_write_wait = 0.0
         try:
+            # Let the renderer see HTTP headers immediately; only live PCM
+            # waits for a one-time reserve before the opening body burst.
             await resp.prepare(request)
+            await self._prime_live(start, end)
             while pos <= end and not self.closed:
+                waiting_since = loop.time()
                 async with self.changed:
                     await self.changed.wait_for(lambda: self.closed or self.done or pos < self.buffer.end)
                     if self.closed:
                         break
                     data = self.buffer.read(pos, min(CHUNK, end - pos + 1))
+                max_data_wait = max(max_data_wait, loop.time() - waiting_since)
                 if not data:
                     break
+                write_started = loop.time()
                 await resp.write(data)
+                max_write_wait = max(max_write_wait, loop.time() - write_started)
                 pos += len(data)
                 async with self.changed:
                     if self.reader is current:
                         self.cursor = pos
                         self.high_water = max(self.high_water, pos)
                         self.changed.notify_all()
+                if loop.time() >= report_at:
+                    self.logger.debug(
+                        "Frontier WAV delivery %s: offset=%d delivered=%d queued_audio=%.2fs "
+                        "source_read_max=%.3fs wait_pcm_max=%.3fs write_max=%.3fs",
+                        self.player_id, pos, pos - last_report_pos,
+                        max(0, self.buffer.end - pos) / (self.rate * 6),
+                        self.max_source_wait, max_data_wait, max_write_wait,
+                    )
+                    report_at = loop.time() + 15
+                    last_report_pos = pos
+                    self.max_source_wait = max_data_wait = max_write_wait = 0.0
             if pos <= end:
                 resp.force_close()
                 if request.transport is not None:

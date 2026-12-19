@@ -1,3 +1,12 @@
+# 2.10.16.10 – Frontier WAV on-demand delivery
+
+* UNDOK reference measurement (working 44.1 kHz/16-bit WAV): 8 MiB received in 2.213 s, equivalent to 47.6 s of audio. The independent Ubuntu HTTP probe measured 30.3 Mbit/s, not the radio's internal buffer. UNDOK returned HTTP 200 even to Range requests.
+* Remove the redundant two-second ahead limit in the WAV relay. Feed audio on demand, with a bounded 16 MiB unread-data budget plus a 60-second replay window; retain actual receiver/network backpressure. Recheck capacity after asynchronous reads so reconnects cannot overwrite unread samples.
+* For finite non-realtime Frontier WAV music tracks only, select the core MA GAPLESS_BURST profile (60-second opening burst, then 1.1x). Keep standard MA source pacing, concurrency limits and live stream timing. Bank a three-second initial reserve for live WAV to tolerate jitter; startup may be delayed by up to six seconds when data is slow.
+* Retain the proven 24-bit RIFF, fixed Content-Length, HTTP Range/reconnect, codec selection, media metadata and native AudioSync. Do not copy duplicate Content-Length headers or discard working Range support merely because UNDOK ignored Range on the independent test.
+* Record WAV delivery metrics at DEBUG level every 15 seconds (queued PCM, source read, PCM wait and socket write maxima). Regression tests exercise the larger bounded buffer, reconnection, live startup reserve and verify the actual patched pacing condition is limited to the intended path.
+* Physical playback and the long live/track duration limits of .9 still require device verification.
+
 # 2.10.16.9 – Native group lossless WAV
 
 * Direct hardware tests: canonical 24-bit stereo PCM WAV with exact HTTP length worked on both Block radios; an open/chunked WAV did not. A one-hour declared WAV played on both over a 35-second trial with a Range reconnection.

@@ -1,6 +1,6 @@
 # Native Frontier – separate test app
 
-**Version:** 2.10.16.9. **App:** Music Assistant Frontier (slug
+**Version:** 2.10.16.10. **App:** Music Assistant Frontier (slug
 `music_assistant_covela_frontier`). The earlier stable app is not upgraded.
 Both server instances use the same host ports; stop all other Music Assistant
 server apps before starting this one. Do not copy or restore the older app's
@@ -45,10 +45,18 @@ A standard 44-byte PCM RIFF header, stereo 24-bit, 44.1 or 48 kHz
 (as known from the source; 44.1 kHz when unavailable), HTTP and DIDL
 `audio/x-wav`, Content-Length and byte Range mirror the successful
 hardware test. Only the physical leader can GET the URI; HEAD does not
-claim a source. The relay uses the same normal MA PCM streaming path
-and pacing, not a second media provider request per retry. It keeps
-up to 60 seconds of PCM (about 17 MiB) and permits a 25-second reconnect
-window; a missing old Range or arbitrary forward seek is refused.
+claim a source. The relay uses one normal MA PCM streaming path, not a
+second media provider request per retry. The unnecessary two-second forward
+limit is removed. PCM is supplied on demand up to a 16 MiB unread-data budget,
+plus up to 60 seconds of replay history (total about 33 MiB at 48 kHz).
+The only relay limit is memory/socket backpressure; MA's existing single-track
+GAPLESS_BURST (60-second initial burst, then 1.1x) is used for non-realtime
+Frontier WAV music tracks. Other codecs and upstream source pacing remain
+unchanged. Live PCM has its own three-second opening reserve, waiting at most
+six seconds for available data, then is delivered at the producer's pace.
+There is a 25-second reconnect window; missing old Range or arbitrary forward
+seek is refused. DEBUG log lines `Frontier WAV delivery` show queued PCM,
+source read waits, consumer data waits and socket write waits.
 Finite WAV length is calculated from available MA duration metadata,
 not measured sample count; a short natural EOF of at most one second
 is padded, substantial mismatches log a warning. A live WAV declares

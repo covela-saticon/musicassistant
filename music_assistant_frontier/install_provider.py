@@ -56,3 +56,26 @@ audio.write_text(original.replace(
     1,
 ))
 py_compile.compile(str(audio), doraise=True)
+
+# Use MA's existing large startup burst for finite Frontier WAV tracks.
+# Do not remove the upstream rate controls or alter provider-side pacing:
+# they protect real-time sources and the single-stream lifecycle. In
+# particular, live, radio, Flow Mode and non-Frontier codecs are unchanged.
+controller = root / "controllers/streams/controller.py"
+original = controller.read_text()
+pacing_anchor = "                elif not queue_item.streamdetails.is_realtime and player.needs_gapless_burst:\n"
+pacing_replacement = """                elif not queue_item.streamdetails.is_realtime and (
+                    player.needs_gapless_burst
+                    or (
+                        player.provider.domain == "frontier_silicon"
+                        and queue_item.media_type == MediaType.TRACK
+                        and request.match_info["fmt"] in (
+                            "pcm;frontier_rate=44100", "pcm;frontier_rate=48000"
+                        )
+                    )
+                ):
+"""
+if original.count(pacing_anchor) != 1:
+    raise RuntimeError("Unexpected upstream playback pacing selection; stop build")
+controller.write_text(original.replace(pacing_anchor, pacing_replacement, 1))
+py_compile.compile(str(controller), doraise=True)

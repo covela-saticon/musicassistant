@@ -163,6 +163,56 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, 2)
         self.assertEqual(self.max_active, 1)
 
+    async def test_byte_backpressure_no_two_second_ceiling(self):
+        relay = self.new()
+        # Smaller capacity for a deterministic check; source is not opened.
+        relay.prefetch_bytes = 4 * 44100 * 6
+        relay.reader = asyncio.current_task()
+        relay.cursor = 44
+        chunk = bytes(64 * 1024)
+        limit = relay.prefetch_bytes // len(chunk)
+        for _ in range(limit):
+            await asyncio.wait_for(relay._append(chunk), 1)
+        self.assertGreater(relay.buffer.end - relay.cursor, 3 * 44100 * 6)
+        pending = asyncio.create_task(relay._append(chunk))
+        await asyncio.sleep(.01)
+        self.assertFalse(pending.done(), "Memory limit must apply real backpressure")
+        async with relay.changed:
+            relay.cursor += len(chunk)
+            relay.changed.notify_all()
+        await asyncio.wait_for(pending, 1)
+        self.assertLessEqual(relay.buffer.end - relay.cursor, relay.prefetch_bytes)
+        # Reconnect behind the old cursor while a read is in flight: wait
+        # until the new reader catches up rather than dropping unread data.
+        async with relay.changed:
+            relay.cursor = 44
+            relay.changed.notify_all()
+        pending = asyncio.create_task(relay._append(chunk))
+        await asyncio.sleep(.01)
+        self.assertFalse(pending.done())
+        self.assertEqual(relay.buffer.read(44, len(chunk)), chunk)
+        async with relay.changed:
+            relay.cursor += 2 * len(chunk)
+            relay.changed.notify_all()
+        await asyncio.wait_for(pending, 1)
+        relay.reader = None
+
+    async def test_live_initial_reserve_and_range(self):
+        relay = self.manager.create("radio", "127.0.0.1",
+                                    self.base + "/single/a.pcm", 44100, None)
+        target = 44 + 44100 * 6 * 3
+        end = target + 65535
+        async with self.client.get(relay.url, headers={"Range": f"bytes=0-{end}"}) as r:
+            header = await asyncio.wait_for(r.content.readexactly(44), 8)
+            self.assertGreaterEqual(relay.buffer.end, target)
+            rest = await asyncio.wait_for(r.read(), 8)
+        self.assertEqual(header, wave_header(44100, relay.size))
+        self.assertEqual(rest, self.data[:end + 1 - 44])
+        async with self.client.get(relay.url, headers={"Range": "bytes=308940-374475"}) as r:
+            self.assertEqual(await asyncio.wait_for(r.read(), 8),
+                             (header + self.data)[308940:374476])
+        self.assertEqual(self.calls, 1)
+
     async def test_wrong_ip_forbidden(self):
         relay = self.new("192.168.7.40")
         async with self.client.get(relay.url) as r:

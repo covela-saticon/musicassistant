@@ -185,6 +185,45 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         fmt = await audio.get_output_format("flac", p, 44100, 16, MediaType.TRACK)
         self.assertEqual(fmt.bit_depth, 16)
 
+    def test_frontier_burst_scope(self):
+        # Exercise the actual patched condition from the pinned MA controller,
+        # not a copy of the selection logic.
+        import ast
+        import inspect
+        import textwrap
+        from music_assistant.controllers.streams.controller import StreamsController
+        from music_assistant_models.enums import MediaType
+        tree = ast.parse(textwrap.dedent(inspect.getsource(StreamsController.serve_queue_item_stream)))
+        conditions = [node.test for node in ast.walk(tree) if isinstance(node, ast.If)
+                      and "pcm;frontier_rate=44100" in ast.unparse(node.test)
+                      and "needs_gapless_burst" in ast.unparse(node.test)]
+        self.assertEqual(len(conditions), 1)
+        expr = compile(ast.Expression(conditions[0]), "<pacing_scope>", "eval")
+        player = SimpleNamespace(provider=SimpleNamespace(domain="frontier_silicon"),
+                                 needs_gapless_burst=False)
+        queue_item = SimpleNamespace(media_type=MediaType.TRACK,
+                                     streamdetails=SimpleNamespace(is_realtime=False))
+        request = SimpleNamespace(match_info={"fmt": "pcm;frontier_rate=44100"})
+        def selected():
+            return eval(expr, {}, dict(player=player, queue_item=queue_item, request=request,
+                                      MediaType=MediaType))
+        self.assertTrue(selected())
+        request.match_info["fmt"] = "pcm;frontier_rate=48000"
+        self.assertTrue(selected())
+        request.match_info["fmt"] = "mp3"
+        self.assertFalse(selected())
+        request.match_info["fmt"] = "pcm;frontier_rate=44100"
+        queue_item.streamdetails.is_realtime = True
+        self.assertFalse(selected())
+        queue_item.streamdetails.is_realtime = False
+        queue_item.media_type = MediaType.RADIO
+        self.assertFalse(selected())
+        queue_item.media_type = MediaType.TRACK
+        player.provider.domain = "dlna"
+        self.assertFalse(selected())
+        player.needs_gapless_burst = True
+        self.assertTrue(selected())  # preserve MA's existing behavior
+
     def test_actual_ma_api(self):
         from music_assistant_models.enums import MediaType, PlayerFeature
         from music_assistant_models.config_entries import ConfigEntry

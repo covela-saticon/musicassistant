@@ -1,6 +1,6 @@
 # Native Frontier – separate test app
 
-**Version:** 2.10.16.15. **App:** Music Assistant Frontier (slug
+**Version:** 2.10.16.16. **App:** Music Assistant Frontier (slug
 `music_assistant_covela_frontier`). The earlier stable app is not upgraded.
 Both server instances use the same host ports; stop all other Music Assistant
 server apps before starting this one. Do not copy or restore the older app's
@@ -97,3 +97,7 @@ No new settings. Initial title, artist, album and artwork are sent when availabl
 ## Paused native Spotify and grouping (.13)
 
 A verified paused standalone native Spotify source can join a native group without a redundant FSAPI Stop. Other source types, active playback and MA-owned playback retain the normal Stop behavior.
+
+## Spotify Connect handoff (.16)
+
+No new settings. Only the Stable .6 active-buffering, activation state query and deferred-start guard are restored, with handoff debug logging. Queue contents, native groups and receiver metadata remain unchanged.

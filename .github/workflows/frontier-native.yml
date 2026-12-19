@@ -35,9 +35,9 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="$(cat music_assistant_frontier/release-version)"
-          [[ "$VERSION" == "2.10.16.15" ]]
+          [[ "$VERSION" == "2.10.16.16" ]]
           grep -q '^slug: music_assistant_covela_frontier$' music_assistant_frontier/config.yaml
-          grep -q '^version: "2.10.16.15"$' music_assistant_frontier/config.yaml
+          grep -q '^version: "2.10.16.16"$' music_assistant_frontier/config.yaml
           IMAGE="ghcr.io/covela-saticon/music-assistant-covela-meta-test:$VERSION"
           if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
             echo "Version already exists; refusing to overwrite an image"

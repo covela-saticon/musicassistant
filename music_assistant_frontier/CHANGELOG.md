@@ -1,3 +1,14 @@
+# 2.10.16.16 – Restore Stable .6 Spotify Connect handoff
+
+- Restore only the Spotify Connect handoff changes from Stable .6
+  (f98e8e0185d69578c8e9ab1bf735ce047e2d6744): active buffering means playback
+  intent, request Soloist playback state after session activation, reject deferred
+  starts after deactivation, and restore handoff debug logs.
+- No changes to native Frontier provider, group lifecycle, audio formats, relay,
+  metadata, queue contents or gapless playback. No automatic queue clearing.
+- The separate DLNA-specific pause-as-stop queue correction is not transplanted
+  into Frontier hardware handling. Source switching requires hardware testing.
+
 # 2.10.16.15 – Continuous Spotify Connect for long-term listening
 
 - Remove both Spotify-specific receiver metadata experiments (.12 initial

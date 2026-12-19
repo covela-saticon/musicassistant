@@ -1,6 +1,6 @@
 FROM ghcr.io/music-assistant/server:2.10.16@sha256:438e425a7490754c6319e7fbacbbd409680922e22a10a991c6b4425101f9c3f6
 
-ARG COVELA_VERSION=2.10.16.10
+ARG COVELA_VERSION=2.10.16.11
 LABEL io.hass.version="${COVELA_VERSION}" \
       io.hass.name="Music Assistant Frontier" \
       io.hass.description="Native Frontier Silicon multiroom" \

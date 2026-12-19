@@ -98,7 +98,7 @@ class FrontierPlayer(Player):
             ConfigEntry(key=CONF_FRONTIER_CODEC, type=ConfigEntryType.STRING,
                         default_value=self._legacy_codec(), label="Frontier: Ausgabeformat",
                         description="Automatisch: MP3/AAC als MP3, verlustfrei einzeln FLAC 24 Bit, "
-                                    "in nativen Gruppen WAV 24 Bit. Die Auswahl des Gruppenleiters gilt.",
+                                    "in nativen Gruppen WAV 16 Bit. Die Auswahl des Gruppenleiters gilt.",
                         options=[ConfigValueOption(value="auto", title="Automatisch (nach Quelle)"),
                                  *[ConfigValueOption(value=codec, title=("FLAC (Gruppe: WAV)" if codec == "flac" else codec.upper())) for codec in FIXED_CODECS]],
                         advanced=False),
@@ -473,13 +473,17 @@ class FrontierPlayer(Player):
             )
             # The rate is encoded in the internal PCM request so HEAD does not
             # have to open the source just to know its WAV header and size.
+            bits = 16 if grouped else 24
             pcm_path = path.rsplit(".", 1)[0] + f".pcm;frontier_rate={rate}"
+            if bits == 16:
+                pcm_path += ";frontier_bits=16"
             upstream = urlunsplit(parts._replace(path=pcm_path))
             relay = self.provider.wav_relays.create(
-                self.player_id, self.api.ip, upstream, rate, duration
+                self.player_id, self.api.ip, upstream, rate, duration, bits
             )
-            self.logger.info("Frontier WAV: %s %d Hz / 24 bit stereo; %s length=%d group=%s",
-                             self.radio_name, rate, "live" if relay.live else "track", relay.size, grouped)
+            self.logger.info("Frontier WAV: %s %d Hz / %d bit stereo; %s length=%d group=%s",
+                             self.radio_name, rate, bits, "live" if relay.live else "track",
+                             relay.size, grouped)
             return relay.url, codec
         new_path = path.rsplit(".", 1)[0] + "." + codec
         self.logger.debug("Frontier output on %s: selection=%s codec=%s", self.radio_name, preferred, codec)

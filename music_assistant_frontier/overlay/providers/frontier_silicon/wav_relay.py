@@ -29,22 +29,28 @@ RECONNECT_SECONDS = 25
 CHUNK = 64 * 1024
 
 
-def wave_size(rate: int, duration: float | None) -> int:
+def wave_size(rate: int, duration: float | None, bits: int = 24) -> int:
     if rate not in (44100, 48000):
         raise ValueError("Unsupported Frontier sample rate")
+    if bits not in (16, 24):
+        raise ValueError("Unsupported Frontier WAV bit depth")
+    frame_bytes = 2 * (bits // 8)
     seconds = LIVE_SECONDS if duration is None else float(duration)
     if not math.isfinite(seconds) or seconds <= 0:
         raise ValueError("Invalid WAV duration")
     frames = round(seconds * rate)
-    if not 0 < frames * 6 <= 0xFFFFFFFF - 36:
+    if not 0 < frames * frame_bytes <= 0xFFFFFFFF - 36:
         raise ValueError("WAV exceeds the RIFF size limit")
-    return 44 + frames * 6
+    return 44 + frames * frame_bytes
 
 
-def wave_header(rate: int, size: int) -> bytes:
+def wave_header(rate: int, size: int, bits: int = 24) -> bytes:
+    if bits not in (16, 24):
+        raise ValueError("Unsupported Frontier WAV bit depth")
+    frame_bytes = 2 * (bits // 8)
     return struct.pack(
         "<4sI4s4sIHHIIHH4sI", b"RIFF", size - 8, b"WAVE", b"fmt ", 16,
-        1, 2, rate, rate * 6, 6, 24, b"data", size - 44,
+        1, 2, rate, rate * frame_bytes, frame_bytes, bits, b"data", size - 44,
     )
 
 
@@ -107,17 +113,23 @@ class ReplayBuffer:
 
 
 class WavRelay:
-    def __init__(self, manager, player_id, ip, upstream, rate, duration):
+    def __init__(self, manager, player_id, ip, upstream, rate, duration, bits: int = 24):
         self.manager = manager
         self.player_id = player_id
         self.ip = ip
         self.upstream = upstream
         self.rate = rate
         self.live = duration is None
-        self.size = wave_size(rate, duration)
-        self.prefetch_bytes = PREFETCH_BYTES
+        self.bits = bits
+        self.size = wave_size(rate, duration, bits)
+        self.frame_bytes = 2 * (bits // 8)
+        self.byte_rate = rate * self.frame_bytes
+        # Keep approximately the same audio-duration budget when switching
+        # between 16- and 24-bit PCM, rather than increasing latency.
+        self.prefetch_bytes = PREFETCH_BYTES * self.frame_bytes // 6
         self.buffer = ReplayBuffer(
-            wave_header(rate, self.size), rate * 6 * REPLAY_SECONDS + self.prefetch_bytes
+            wave_header(rate, self.size, bits),
+            self.byte_rate * REPLAY_SECONDS + self.prefetch_bytes
         )
         self.path = "/frontier-wav/" + uuid4().hex + ".wav"
         self.url = manager.streams.base_url + self.path
@@ -178,7 +190,7 @@ class WavRelay:
 
     async def _prime_live(self, start: int, end: int):
         """One short initial reserve for sender-paced live PCM, not a rate limit."""
-        target = len(self.buffer.header) + self.rate * 6 * LIVE_START_SECONDS
+        target = len(self.buffer.header) + self.byte_rate * LIVE_START_SECONDS
         if not self.live or start != 0 or self.high_water or end + 1 < target:
             return
         loop = asyncio.get_running_loop()
@@ -191,7 +203,7 @@ class WavRelay:
             except TimeoutError:
                 pass  # do not indefinitely delay startup if the source is slow
         self.logger.debug("Frontier WAV live opening reserve for %s: %.2fs of audio after %.2fs",
-                          self.player_id, (self.buffer.end - len(self.buffer.header)) / (self.rate * 6),
+                          self.player_id, (self.buffer.end - len(self.buffer.header)) / (self.byte_rate),
                           loop.time() - began)
 
     async def _produce(self):
@@ -208,11 +220,16 @@ class WavRelay:
                 ) as source:
                     if source.status != 200:
                         raise ValueError(f"MA PCM response status {source.status}")
-                    # The internal endpoint is explicitly requested as raw s24le.
-                    # Never serialize a WAV/FLAC/HTML response as raw samples.
+                    # The internal endpoint requests raw PCM at exactly the
+                    # bit depth advertised in the WAV header. Reject explicitly
+                    # mismatched PCM formats and non-PCM responses.
                     if not (source.content_type.startswith("audio/")
-                            and ("pcm" in source.content_type or "s24le" in source.content_type)):
+                            and ("pcm" in source.content_type or f"s{self.bits}le" in source.content_type)):
                         raise ValueError(f"Unexpected MA PCM content type {source.content_type}")
+                    depth = re.search(r"(?:bitrate|bit_depth)=([0-9]+)",
+                                      source.headers.get("Content-Type", ""))
+                    if depth is not None and int(depth.group(1)) != self.bits:
+                        raise ValueError("MA PCM depth does not match Frontier WAV header")
                     while not self.closed:
                         if self.buffer.end < self.size:
                             await self._wait_for_room()
@@ -242,8 +259,8 @@ class WavRelay:
                         # MA duration is metadata, not necessarily an exact sample count.
                         # Only compensate sub-second rounding at a natural EOF. A
                         # substantial shortfall is an error, not minutes of silence.
-                        if 0 < missing <= self.rate * 6 and not self.failed:
-                            if (self.buffer.end - 44) % 6:
+                        if 0 < missing <= self.byte_rate and not self.failed:
+                            if (self.buffer.end - 44) % self.frame_bytes:
                                 raise ValueError("Incomplete PCM sample frame")
                             self.logger.debug("Frontier WAV duration rounding: %d bytes", missing)
                             while missing:
@@ -342,7 +359,7 @@ class WavRelay:
                         "Frontier WAV delivery %s: offset=%d delivered=%d queued_audio=%.2fs "
                         "source_read_max=%.3fs wait_pcm_max=%.3fs write_max=%.3fs",
                         self.player_id, pos, pos - last_report_pos,
-                        max(0, self.buffer.end - pos) / (self.rate * 6),
+                        max(0, self.buffer.end - pos) / (self.byte_rate),
                         self.max_source_wait, max_data_wait, max_write_wait,
                     )
                     report_at = loop.time() + 15
@@ -376,10 +393,10 @@ class WavRelayManager:
         self.sessions: dict[str, WavRelay] = {}
         self.locks: dict[str, asyncio.Lock] = {}
 
-    def create(self, player_id, ip, upstream, rate, duration):
+    def create(self, player_id, ip, upstream, rate, duration, bits: int = 24):
         if not upstream.startswith(self.streams.base_url + "/"):
             raise ValueError("Only MA-generated internal streams may be relayed")
-        relay = WavRelay(self, player_id, ip, upstream, rate, duration)
+        relay = WavRelay(self, player_id, ip, upstream, rate, duration, bits)
         self.sessions[relay.url] = relay
         return relay
 

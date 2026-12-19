@@ -14,7 +14,7 @@
     },
     "frontier_codec": {
       "label": "Frontier output format",
-      "description": "Automatic: MP3/AAC sources as MP3; lossless as 24-bit FLAC on standalone players and 24-bit WAV in native groups. The group leader chooses the format."
+      "description": "Automatic: MP3/AAC sources as MP3; 24-bit FLAC on standalone players and 16-bit WAV in native groups (including 24-bit sources). The group leader chooses the format."
     }
   }
 }

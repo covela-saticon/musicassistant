@@ -1,3 +1,10 @@
+# 2.10.16.11 – Native group WAV bandwidth compatibility
+
+* Hardware logs from .10: 44.1 kHz/24-bit WAV delivery averaged about 2 Mbit/s despite 62.94 seconds of queued audio and zero waits for PCM. 48 kHz/24-bit WAV did not start and the group became idle; the exact hardware limit remains unproven.
+* Native hardware groups use stereo PCM WAV 16-bit at 44.1/48 kHz (1.4112/1.536 Mbit/s). A 24-bit source is converted to 16-bit PCM by MA; this is a deliberate compatibility tradeoff, not bit-perfect output for those sources.
+* Standalone FLAC24, standalone explicit WAV24, MP3/AAC routing, native AudioSync, DIDL and the .10 on-demand delivery remain unchanged. RIFF size, sample alignment, internal PCM format, live reserve and replay budget now use the actual bit depth.
+* Regression checks cover both WAV depths and rates, exact HTTP Content-Length/byte ranges, scoped 16-bit conversion and unchanged 24-bit standalone output. Hardware playback validation remains pending.
+
 # 2.10.16.10 – Frontier WAV on-demand delivery
 
 * UNDOK reference measurement (working 44.1 kHz/16-bit WAV): 8 MiB received in 2.213 s, equivalent to 47.6 s of audio. The independent Ubuntu HTTP probe measured 30.3 Mbit/s, not the radio's internal buffer. UNDOK returned HTTP 200 even to Range requests.

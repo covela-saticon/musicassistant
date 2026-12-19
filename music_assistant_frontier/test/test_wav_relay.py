@@ -41,6 +41,19 @@ class BinaryTests(unittest.TestCase):
         self.assertEqual(wave_size(44100, None), 952560044)
         self.assertEqual(wave_size(44100, 25), 6615044)
 
+    def test_wave_16_bit(self):
+        for rate in (44100, 48000):
+            size = wave_size(rate, 25, 16)
+            header = wave_header(rate, size, 16)
+            self.assertEqual(size, 44 + 25 * rate * 4)
+            self.assertEqual(struct.unpack_from("<I", header, 4)[0], size - 8)
+            self.assertEqual(struct.unpack_from("<I", header, 28)[0], rate * 4)
+            self.assertEqual(struct.unpack_from("<I", header, 40)[0], size - 44)
+            with wave.open(io.BytesIO(header)) as w:
+                self.assertEqual((w.getframerate(), w.getsampwidth(), w.getnchannels(),
+                                  w.getnframes()), (rate, 2, 2, rate * 25))
+            self.assertEqual(wave_size(rate, None, 16), 44 + 3600 * rate * 4)
+
     def test_ranges(self):
         self.assertEqual(byte_range("bytes=308940-", 952560044), (206, 308940, 952560043))
         self.assertEqual(byte_range("bytes=0-63", 100), (206, 0, 63))
@@ -99,11 +112,14 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
         self.calls += 1
         self.active += 1
         self.max_active = max(self.max_active, self.active)
-        response = web.StreamResponse(headers={"Content-Type": "audio/pcm;rate=44100;bitrate=24;channels=2"})
+        bits = int(request.query.get("bits", "24"))
+        frame_bytes = 2 * (bits // 8)
+        payload = self.data[:len(self.data) // frame_bytes * frame_bytes]
+        response = web.StreamResponse(headers={"Content-Type": f"audio/pcm;rate=44100;bitrate={bits};channels=2"})
         await response.prepare(request)
         try:
-            for i in range(0, len(self.data), 16384):
-                await response.write(self.data[i:i+16384])
+            for i in range(0, len(payload), 16384):
+                await response.write(payload[i:i+16384])
                 await asyncio.sleep(.001)
         except ConnectionError:
             pass
@@ -163,6 +179,28 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, 2)
         self.assertEqual(self.max_active, 1)
 
+    async def test_16_bit_group_http_reconnect(self):
+        payload = self.data[:len(self.data) // 4 * 4]
+        for rate in (44100, 48000):
+            relay = self.manager.create("radio", "127.0.0.1",
+                                        self.base + "/single/a.pcm?bits=16", rate,
+                                        len(payload) / (rate * 4), 16)
+            size = len(payload) + 44
+            full = wave_header(rate, size, 16) + payload
+            async with self.client.head(relay.url) as r:
+                self.assertEqual(r.headers["Content-Length"], str(size))
+            before = self.calls
+            async with self.client.get(relay.url, headers={"Range": "bytes=0-400000"}) as r:
+                self.assertEqual(r.status, 206)
+                self.assertEqual(await asyncio.wait_for(r.read(), 10), full[:400001])
+            async with self.client.get(relay.url, headers={"Range": "bytes=308940-"}) as r:
+                self.assertEqual(r.status, 206)
+                self.assertEqual(await asyncio.wait_for(r.read(), 10), full[308940:])
+            self.assertEqual(self.calls, before + 1)
+            self.assertFalse(relay.failed)
+            self.assertEqual(relay.byte_rate, rate * 4)
+            self.manager.discard(relay.url)
+
     async def test_byte_backpressure_no_two_second_ceiling(self):
         relay = self.new()
         # Smaller capacity for a deterministic check; source is not opened.
@@ -211,6 +249,19 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
         async with self.client.get(relay.url, headers={"Range": "bytes=308940-374475"}) as r:
             self.assertEqual(await asyncio.wait_for(r.read(), 8),
                              (header + self.data)[308940:374476])
+        self.assertEqual(self.calls, 1)
+
+    async def test_live_16_bit_initial_reserve(self):
+        relay = self.manager.create("radio", "127.0.0.1",
+                                    self.base + "/single/a.pcm?bits=16", 48000, None, 16)
+        target = 44 + 48000 * 4 * 3
+        end = target + 65535
+        async with self.client.get(relay.url, headers={"Range": f"bytes=0-{end}"}) as r:
+            header = await asyncio.wait_for(r.content.readexactly(44), 8)
+            self.assertGreaterEqual(relay.buffer.end, target)
+            rest = await asyncio.wait_for(r.read(), 8)
+        self.assertEqual(header, wave_header(48000, relay.size, 16))
+        self.assertEqual(rest, self.data[:end + 1 - 44])
         self.assertEqual(self.calls, 1)
 
     async def test_wrong_ip_forbidden(self):

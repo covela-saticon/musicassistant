@@ -24,10 +24,15 @@ audio = root / "controllers/streams/audio.py"
 original = audio.read_text()
 fmt_anchor = '        content_type: ContentType = ContentType.try_parse(output_format_str)\n'
 fmt_prefix = """        frontier_pcm_rate = None
+        frontier_pcm_bits = 24
         if player.provider.domain == "frontier_silicon" and output_format_str in (
-            "pcm;frontier_rate=44100", "pcm;frontier_rate=48000"
+            "pcm;frontier_rate=44100", "pcm;frontier_rate=48000",
+            "pcm;frontier_rate=44100;frontier_bits=16",
+            "pcm;frontier_rate=48000;frontier_bits=16",
         ):
-            frontier_pcm_rate = int(output_format_str.rsplit("=", 1)[1])
+            frontier_pcm_rate = int(output_format_str.split(";")[1].split("=")[1])
+            if output_format_str.endswith(";frontier_bits=16"):
+                frontier_pcm_bits = 16
             output_format_str = "pcm"
 """
 if original.count(fmt_anchor) != 1:
@@ -42,7 +47,7 @@ addition = """        if (
             output_bit_depth = 24
         if frontier_pcm_rate is not None:
             output_sample_rate = frontier_pcm_rate
-            output_bit_depth = 24
+            output_bit_depth = frontier_pcm_bits
 """
 if original.count(anchor) != 1:
     raise RuntimeError("Unexpected upstream audio format selection; stop build")
@@ -70,7 +75,9 @@ pacing_replacement = """                elif not queue_item.streamdetails.is_rea
                         player.provider.domain == "frontier_silicon"
                         and queue_item.media_type == MediaType.TRACK
                         and request.match_info["fmt"] in (
-                            "pcm;frontier_rate=44100", "pcm;frontier_rate=48000"
+                            "pcm;frontier_rate=44100", "pcm;frontier_rate=48000",
+                            "pcm;frontier_rate=44100;frontier_bits=16",
+                            "pcm;frontier_rate=48000;frontier_bits=16",
                         )
                     )
                 ):

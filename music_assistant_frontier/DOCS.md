@@ -1,6 +1,6 @@
 # Native Frontier – separate test app
 
-**Version:** 2.10.16.10. **App:** Music Assistant Frontier (slug
+**Version:** 2.10.16.11. **App:** Music Assistant Frontier (slug
 `music_assistant_covela_frontier`). The earlier stable app is not upgraded.
 Both server instances use the same host ports; stop all other Music Assistant
 server apps before starting this one. Do not copy or restore the older app's
@@ -20,7 +20,7 @@ database over this fresh app just to enable the new player provider.
 4. Confirm both standalone players can switch on/off, play a MA track, stop
    and select native sources. Use **Frontier: Ausgabeformat → Automatisch
    (nach Quelle)** on both players. Lossless music uses FLAC24 when alone
-   and WAV24 when acting as a hardware group leader. MP3 remains MP3;
+   and WAV16 when acting as a hardware group leader (including 24-bit source material). MP3 remains MP3;
    AAC is converted to MP3. Recognized FLAC radio stays lossless; unknown
    radio formats default to MP3. Flow mode off by default, Pause-as-stop on.
    A fixed FLAC selection still uses WAV in a native group; fixed WAV also
@@ -41,14 +41,15 @@ database over this fresh app just to enable the new player provider.
 
 ## Native WAV compatibility
 
-A standard 44-byte PCM RIFF header, stereo 24-bit, 44.1 or 48 kHz
+A standard 44-byte PCM RIFF header, stereo 16-bit in native groups
+and 24-bit for explicit standalone WAV, 44.1 or 48 kHz
 (as known from the source; 44.1 kHz when unavailable), HTTP and DIDL
 `audio/x-wav`, Content-Length and byte Range mirror the successful
 hardware test. Only the physical leader can GET the URI; HEAD does not
 claim a source. The relay uses one normal MA PCM streaming path, not a
 second media provider request per retry. The unnecessary two-second forward
-limit is removed. PCM is supplied on demand up to a 16 MiB unread-data budget,
-plus up to 60 seconds of replay history (total about 33 MiB at 48 kHz).
+limit is removed. PCM is supplied on demand up to a depth-scaled unread-data budget (about 10.7 MiB for group WAV16,
+16 MiB for WAV24), plus up to 60 seconds of replay history.
 The only relay limit is memory/socket backpressure; MA's existing single-track
 GAPLESS_BURST (60-second initial burst, then 1.1x) is used for non-realtime
 Frontier WAV music tracks. Other codecs and upstream source pacing remain
@@ -62,6 +63,9 @@ not measured sample count; a short natural EOF of at most one second
 is padded, substantial mismatches log a warning. A live WAV declares
 one hour, as in the direct test; a full hour and rollover have not been
 verified. Unknown-length chunked WAV failed the device test.
+Known 24-bit PCM is reduced to 16-bit only for group WAV; this is not
+bit-perfect for 24-bit source material. The observed receiver-side rate
+near 2 Mbit/s is a hypothesis, not a measured firmware specification.
 Run real device tests for local FLAC, Tidal, Spotify Connect, FLAC radio,
 track changes and repeat switching between group and individual playback.
 

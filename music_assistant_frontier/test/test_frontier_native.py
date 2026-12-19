@@ -135,19 +135,24 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await resolve(), (single + ".flac?x=1", "flac"))
         p.group = GroupState(2, "group", attached=1)
         self.assertEqual(await resolve(), (relay.url, "wav"))
-        create.assert_called_with("player", p.api.ip, single + ".pcm;frontier_rate=44100?x=1", 44100, 123)
+        create.assert_called_with("player", p.api.ip, single + ".pcm;frontier_rate=44100;frontier_bits=16?x=1", 44100, 123, 16)
         fmt.sample_rate = 48000
         self.assertEqual((await resolve())[1], "wav")
-        create.assert_called_with("player", p.api.ip, single + ".pcm;frontier_rate=48000?x=1", 48000, 123)
+        create.assert_called_with("player", p.api.ip, single + ".pcm;frontier_rate=48000;frontier_bits=16?x=1", 48000, 123, 16)
         for source in (ContentType.AAC, ContentType.MP4A, ContentType.MP3):
             fmt.codec_type = source
             self.assertEqual(await resolve(), (single + ".mp3?x=1", "mp3"))
         fmt.codec_type = ContentType.FLAC
         media.media_type = MediaType.RADIO
         self.assertEqual((await resolve())[1], "wav")
-        create.assert_called_with("player", p.api.ip, single + ".pcm;frontier_rate=48000?x=1", 48000, None)
+        create.assert_called_with("player", p.api.ip, single + ".pcm;frontier_rate=48000;frontier_bits=16?x=1", 48000, None, 16)
         p.group = GroupState(0, None)
         self.assertEqual((await resolve())[1], "flac")
+        values["frontier_codec"] = "wav"
+        self.assertEqual((await resolve())[1], "wav")
+        create.assert_called_with("player", p.api.ip, single + ".pcm;frontier_rate=48000?x=1",
+                                  48000, None, 24)
+        values["frontier_codec"] = "auto"
         fmt.codec_type = ContentType.UNKNOWN
         fmt.content_type = ContentType.UNKNOWN
         self.assertEqual((await resolve())[1], "mp3")
@@ -179,6 +184,11 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
                 f"pcm;frontier_rate={rate}", p, 44100, 16, MediaType.RADIO)
             self.assertTrue(fmt.content_type.is_pcm())
             self.assertEqual((fmt.sample_rate, fmt.bit_depth, fmt.channels), (rate, 24, 2))
+            for source_bits in (16, 24):
+                fmt = await audio.get_output_format(
+                    f"pcm;frontier_rate={rate};frontier_bits=16", p, 48000, source_bits, MediaType.TRACK)
+                self.assertEqual(fmt.content_type, ContentType.from_bit_depth(16))
+                self.assertEqual((fmt.sample_rate, fmt.bit_depth, fmt.channels), (rate, 16, 2))
         fmt = await audio.get_output_format("flac", p, 44100, 16, MediaType.RADIO)
         self.assertEqual(fmt.bit_depth, 24)
         p.provider.domain = "dlna"
@@ -210,6 +220,9 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(selected())
         request.match_info["fmt"] = "pcm;frontier_rate=48000"
         self.assertTrue(selected())
+        for rate in (44100, 48000):
+            request.match_info["fmt"] = f"pcm;frontier_rate={rate};frontier_bits=16"
+            self.assertTrue(selected())
         request.match_info["fmt"] = "mp3"
         self.assertFalse(selected())
         request.match_info["fmt"] = "pcm;frontier_rate=44100"

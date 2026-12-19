@@ -42,23 +42,27 @@ def didl(media, url: str, codec: str | None = None, *, live: bool = False, size:
 
 
 def spotify_start_snapshot(mass, media):
+    return spotify_track_snapshot(mass, media)[:3]
+
+
+def spotify_track_snapshot(mass, media):
     """Read only the exact Spotify AudioSource session, without claiming audio.
 
     MA 2.10.16 starts a source with its display name. Metadata may already
     have been reported to its session or may only be in the daemon cache.
     Never resolve stream details or start/restart a Spotify or WAV stream.
-    Returns (media copy, diagnostic origin, known track duration).
+    Returns (media copy, diagnostic origin, known track duration, track URI).
     """
     owner = getattr(media, "source_id", None)
     token = getattr(media, "queue_session_id", None)
     if not owner or not token:
-        return media, "not a selected source", None
+        return media, "not a selected source", None, None
     session = mass.players.get_audio_source_session(owner)
     if not session or session.playback_session_id != token:
-        return media, "no matching source session", None
+        return media, "no matching source session", None, None
     provider = mass.get_provider(session.provider_instance_id)
     if provider is None or provider.domain != "spotify_connect":
-        return media, "not Spotify Connect", None
+        return media, "not Spotify Connect", None, None
 
     def valid(meta):
         uri = getattr(meta, "uri", None)
@@ -76,13 +80,13 @@ def spotify_start_snapshot(mass, media):
         if (daemon is None or not daemon.playing or not daemon.spotify_session_active
                 or daemon.stop_called or daemon.active_player_id != owner
                 or daemon.in_use_by_player not in (None, owner)):
-            return media, "Spotify metadata not yet available", None
+            return media, "Spotify metadata not yet available", None, None
         meta = daemon.stream_metadata
         origin = "active daemon cache"
         # Avoid displaying a previous session's old track on a new handoff.
         stamp = getattr(meta, "elapsed_time_last_updated", None)
         if not valid(meta) or not isinstance(stamp, (float, int)) or not (0 <= time.time() - stamp <= 30):
-            return media, "Spotify metadata not yet available", None
+            return media, "Spotify metadata not yet available", None, None
 
     def xml_text(value):
         if not isinstance(value, str):
@@ -94,8 +98,8 @@ def spotify_start_snapshot(mass, media):
 
     title = xml_text(meta.title)
     if not title:
-        return media, "Spotify metadata not yet available", None
+        return media, "Spotify metadata not yet available", None, None
     # Duration and stream_duration are deliberately NOT replaced on the wire:
     # this remains audioBroadcast with the existing live resource/size.
     return replace(media, title=title, artist=xml_text(meta.artist),
-                   album=xml_text(meta.album), image_url=xml_text(meta.image_url)), origin, meta.duration
+                   album=xml_text(meta.album), image_url=xml_text(meta.image_url)), origin, meta.duration, meta.uri

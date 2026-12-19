@@ -190,6 +190,59 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         provider.domain = "airplay"
         self.assertIs(spotify_start_snapshot(mass, media)[0], media)
 
+    async def test_spotify_cue_is_opt_in_and_session_scoped(self):
+        from music_assistant_models.enums import MediaType
+        from music_assistant_models.player import PlayerMedia
+        media = PlayerMedia(uri="http://ma.test/old.wav", media_type=MediaType.AUDIO_SOURCE,
+                            source_id="owner", queue_session_id="session", title="Spotify")
+        meta = SimpleNamespace(uri="spotify:track:b", title="Second", artist="Artist",
+                               album="Album", image_url="http://example.test/cover.jpg",
+                               duration=215, elapsed_time_last_updated=int(time.time()))
+        session = SimpleNamespace(playback_session_id="session", provider_instance_id="spotify",
+                                  source_id="daemon", stream_metadata=meta)
+        source = SimpleNamespace(domain="spotify_connect")
+        current = SimpleNamespace(url=media.uri, upstream="http://ma.test/source.pcm",
+                                  rate=44100, bits=16, closed=False)
+        new = SimpleNamespace(url="http://ma.test/new.wav", producer=None, live=True, size=635040044)
+        manager = SimpleNamespace(create=Mock(return_value=new), discard=Mock(), get=lambda _:new)
+        renderer = SimpleNamespace(async_set_next_transport_uri=AsyncMock())
+        enabled = False
+        p = SimpleNamespace(
+            mass=SimpleNamespace(players=SimpleNamespace(get_audio_source_session=lambda _:session),
+                                 get_provider=lambda _:source),
+            _command_lock=asyncio.Lock(), _ma_media=media, _next_media=None,
+            player_id="master", api=SimpleNamespace(ip="192.168.7.40"),
+            provider=SimpleNamespace(wav_relays=manager), logger=Mock(),
+            get_config_value=lambda *_:enabled,
+        )
+        p._transport_metadata=lambda *args: FrontierPlayer._transport_metadata(p,*args)
+        cue=FrontierPlayer._spotify_transition(p, media, "spotify:track:a", renderer)
+        self.assertIsNone(await cue(current))
+        manager.create.assert_not_called()
+        enabled=True
+        session.playback_session_id="other"
+        self.assertIsNone(await cue(current))
+        manager.create.assert_not_called()
+        session.playback_session_id="session"
+        self.assertIs(await cue(current),new)
+        renderer.async_set_next_transport_uri.assert_awaited_once()
+        self.assertEqual(renderer.async_set_next_transport_uri.await_args.args[:2],
+                         (new.url,"Second"))
+        self.assertIn("Artist",renderer.async_set_next_transport_uri.await_args.args[2])
+        self.assertEqual(p._next_media.uri,new.url)
+        self.assertEqual(p._next_media.queue_session_id,media.queue_session_id)
+        self.assertIsNone(await cue(current))
+        # A refused cue must not end the current stream or retry every PCM chunk.
+        p._next_media=None
+        renderer.async_set_next_transport_uri.reset_mock()
+        renderer.async_set_next_transport_uri.side_effect=TimeoutError()
+        cue=FrontierPlayer._spotify_transition(p,media,"spotify:track:a",renderer)
+        self.assertIsNone(await cue(current))
+        manager.discard.assert_called_once_with(new.url)
+        self.assertIsNone(p._next_media)
+        self.assertIsNone(await cue(current))
+        renderer.async_set_next_transport_uri.assert_awaited_once()
+
     async def test_codec_selection(self):
         from music_assistant_models.enums import ContentType, MediaType
         base = "http://ma.test:8097"

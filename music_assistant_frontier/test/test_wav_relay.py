@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import wave
 import io
 
-from aiohttp import ClientSession, web
+from aiohttp import ClientPayloadError, ClientSession, web
 
 try:
     from music_assistant.providers.frontier_silicon.wav_relay import (
@@ -263,6 +263,51 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(header, wave_header(48000, relay.size, 16))
         self.assertEqual(rest, self.data[:end + 1 - 44])
         self.assertEqual(self.calls, 1)
+
+    async def test_spotify_segment_preserves_one_pcm_request(self):
+        payload = self.data[:len(self.data)//4*4]
+        a = self.manager.create("radio", "127.0.0.1",
+                                self.base + "/single/a.pcm?bits=16", 44100, None, 16)
+        staged = asyncio.Event()
+        next_relay = None
+
+        async def transition(current):
+            nonlocal next_relay
+            if next_relay is not None or current.high_water <= 44:
+                return None
+            next_relay = self.manager.create("radio", "127.0.0.1", current.upstream,
+                                             current.rate, None, current.bits)
+            next_relay.producer = asyncio.current_task()
+            staged.set()
+            return next_relay
+
+        a.transition = transition
+
+        async def read_until_early_eof(response):
+            chunks = []
+            try:
+                async for chunk in response.content.iter_chunked(16384):
+                    chunks.append(chunk)
+            except ClientPayloadError:
+                pass  # The hardware-tested one-hour header intentionally ends early.
+            return b"".join(chunks)
+
+        async with self.client.get(a.url) as first:
+            read_a = asyncio.create_task(read_until_early_eof(first))
+            await asyncio.wait_for(staged.wait(), 10)
+            async with self.client.get(next_relay.url) as second:
+                data_a = await asyncio.wait_for(read_a, 10)
+                # Mirror a confirmed TrackURI switch: remove the previous
+                # item while the single source is still serving the new one.
+                self.manager.discard(a.url)
+                data_b = await asyncio.wait_for(read_until_early_eof(second), 10)
+        self.assertEqual(self.calls, 1)
+        self.assertEqual(self.max_active, 1)
+        self.assertEqual(data_a[:44], wave_header(44100, a.size, 16))
+        self.assertEqual(data_b[:44], wave_header(44100, next_relay.size, 16))
+        self.assertEqual(len(data_a[44:]) % 4, 0)
+        self.assertEqual(data_a[44:] + data_b[44:], payload)
+        self.assertFalse(next_relay.failed)
 
     async def test_wrong_ip_forbidden(self):
         relay = self.new("192.168.7.40")

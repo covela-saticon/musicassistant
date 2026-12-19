@@ -1,3 +1,15 @@
+# 2.10.16.14 – Optional Spotify Connect metadata transitions (WAV)
+
+- Default continuous audio is unchanged.
+- Opt in on the physical group leader (or standalone WAV player) to send new DIDL
+  via SetNext and rotate WAV segments on Spotify track URI changes.
+- Native group WAV16 and explicit standalone WAV24 formats stay unchanged;
+  one upstream PCM request spans all segments. No radio/Tidal/local changes.
+- Known limitation: device recues/buffers at the boundary, audible gap possible;
+  metadata timing is best effort, not sample-accurate. No duration required.
+- The physical test confirmed changes to title/artist/album; cover rendering
+  and integrated Spotify transitions remain hardware acceptance tests.
+
 # 2.10.16.13 – Paused native Spotify group join
 
 * User hardware log: group formation failed before MA Spotify playback, because an independently paused native Spotify source returned FS_FAIL to play.control=0. The affected Block reported sys.mode=1 (Spotify), play.status=3 (paused), group.state=0.

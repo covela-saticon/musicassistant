@@ -143,6 +143,7 @@ class WavRelay:
         self.closed = False
         self.failed = False
         self.max_source_wait = 0.0
+        self.transition = None  # optional Spotify-only segment callback
         self.unregister = manager.streams.register_dynamic_route(self.path, self.serve)
         self.logger = manager.logger
 
@@ -154,7 +155,7 @@ class WavRelay:
         if self.expiry:
             self.expiry.cancel()
             self.expiry = None
-        if self.producer and not self.producer.done():
+        if self.producer and not self.done and not self.producer.done():
             self.producer.cancel()
         # Wake handlers blocked on data even if the task was cancelled before it ran.
         if self.reader:
@@ -283,6 +284,71 @@ class WavRelay:
                 self.done = True
                 self.changed.notify_all()
 
+    async def _produce_segmented(self):
+        """One upstream request across all Spotify WAV items.
+
+        A successful Next cue is the only operation allowed to end an item.
+        The source is not reopened and complete PCM frames are never discarded.
+        Metadata events are not sample-accurate boundary markers.
+        """
+        target = self
+        carry = b""
+        try:
+            async with self.manager.locks.setdefault(self.player_id, asyncio.Lock()):
+                async with self.manager.http_session.get(
+                    self.upstream, allow_redirects=False, auto_decompress=False,
+                    timeout=ClientTimeout(total=None, connect=10, sock_read=35),
+                    headers={"Accept-Encoding": "identity"},
+                ) as source:
+                    if source.status != 200 or not (
+                        source.content_type.startswith("audio/")
+                        and ("pcm" in source.content_type or f"s{self.bits}le" in source.content_type)
+                    ):
+                        raise ValueError("Unexpected Spotify PCM response")
+                    depth = re.search(r"(?:bitrate|bit_depth)=([0-9]+)",
+                                      source.headers.get("Content-Type", ""))
+                    if depth is not None and int(depth.group(1)) != self.bits:
+                        raise ValueError("Spotify PCM bit depth mismatch")
+                    while not target.closed:
+                        # Bound the wait for a cued renderer that never opens the next item.
+                        await asyncio.wait_for(target._wait_for_room(), RECONNECT_SECONDS)
+                        if target.closed:
+                            break
+                        data = await source.content.read(CHUNK)
+                        if not data:
+                            break
+                        data = carry + data
+                        aligned = len(data) // self.frame_bytes * self.frame_bytes
+                        carry = data[aligned:]
+                        data = data[:aligned]
+                        if not data:
+                            continue
+                        # Do not place an empty cue before the first audio sample.
+                        if (self.transition and target.high_water > 44
+                                and target.buffer.end > 44):
+                            next_relay = await self.transition(target)
+                            if next_relay is not None:
+                                # Keep the original upstream task alive even if the old
+                                # item is discarded on confirmed TrackURI change.
+                                next_relay.producer = asyncio.current_task()
+                                async with target.changed:
+                                    target.done = True
+                                    target.changed.notify_all()
+                                target = next_relay
+                        if target.buffer.end + len(data) > target.size:
+                            raise ValueError("Spotify WAV declaration exhausted")
+                        await asyncio.wait_for(target._append(data), RECONNECT_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except (ClientError, TimeoutError, ValueError, OSError) as exc:
+            target.failed = True
+            self.logger.warning("Frontier Spotify WAV source failed for %s: %s",
+                                self.player_id, type(exc).__name__)
+        finally:
+            async with target.changed:
+                target.done = True
+                target.changed.notify_all()
+
     async def serve(self, request: web.Request):
         if self.closed:
             raise web.HTTPNotFound()
@@ -322,7 +388,9 @@ class WavRelay:
         async with self.changed:
             self.changed.notify_all()
         if self.producer is None:
-            self.producer = asyncio.create_task(self._produce())
+            self.producer = asyncio.create_task(
+                self._produce_segmented() if self.transition else self._produce()
+            )
         self.logger.debug("Frontier WAV GET for %s offset=%d replay=%s", self.player_id, start, start < self.high_water)
         resp = web.StreamResponse(status=status, headers=headers)
         pos = start

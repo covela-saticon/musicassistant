@@ -23,13 +23,14 @@ from music_assistant.models.player import Player
 
 from .fsapi import FSError, endpoint_host
 from .groups import CLIENT, SERVER, GroupState, read_group, same_group
-from .metadata import didl, spotify_start_snapshot
+from .metadata import didl, spotify_track_snapshot
 
 BASE_FEATURES = {PlayerFeature.POWER, PlayerFeature.VOLUME_SET, PlayerFeature.VOLUME_MUTE,
                  PlayerFeature.PAUSE}
 DIDL_FEATURES = {PlayerFeature.PLAY_MEDIA, PlayerFeature.ENQUEUE, PlayerFeature.GAPLESS_PLAYBACK}
 FIXED_CODECS = ("flac", "mp3", "wav")
 CONF_FRONTIER_CODEC = "frontier_codec"
+CONF_SPOTIFY_METADATA_SWITCH = "frontier_spotify_metadata_switch"
 
 
 class FrontierPlayer(Player):
@@ -52,6 +53,7 @@ class FrontierPlayer(Player):
         self._command_lock = asyncio.Lock()
         self._ma_media = None
         self._next_media = None
+        self._spotify_next_until = 0.0
         self._modes = {}
         self._mode = None
         self._steps = None
@@ -101,6 +103,12 @@ class FrontierPlayer(Player):
                                     "in nativen Gruppen WAV 16 Bit. Die Auswahl des Gruppenleiters gilt.",
                         options=[ConfigValueOption(value="auto", title="Automatisch (nach Quelle)"),
                                  *[ConfigValueOption(value=codec, title=("FLAC (Gruppe: WAV)" if codec == "flac" else codec.upper())) for codec in FIXED_CODECS]],
+                        advanced=False),
+            ConfigEntry(key=CONF_SPOTIFY_METADATA_SWITCH, type=ConfigEntryType.BOOLEAN,
+                        default_value=False, label="Spotify Connect: Metadaten bei Titelwechsel (WAV)",
+                        description="Nur Spotify-Connect-WAV-Ausgabe (auch native Gruppen): Titel, "
+                                    "Interpret, Album und Cover bei Titelwechsel übergeben. "
+                                    "Kurze hörbare Unterbrechung möglich. Aus: kontinuierlicher Stream.",
                         advanced=False),
             ConfigEntry(key="replace_pause_with_stop", type=ConfigEntryType.BOOLEAN,
                         default_value=True, label="Pause durch Stopp ersetzen", advanced=True),
@@ -241,15 +249,26 @@ class FrontierPlayer(Player):
                 self._clear_media()
                 url, codec = await self._resolve_url(media)
                 handoff_media = media
+                spotify_uri = None
                 if media.media_type == MediaType.AUDIO_SOURCE:
                     try:
-                        handoff_media, origin, track_duration = spotify_start_snapshot(self.mass, media)
+                        handoff_media, origin, track_duration, spotify_uri = spotify_track_snapshot(self.mass, media)
                         self.logger.debug("Frontier Spotify initial metadata: %s; title=%s; duration=%s (not declared on live URI)",
                                           origin, handoff_media.title, track_duration)
                     except (AttributeError, TypeError, ValueError):
                         # Metadata is best-effort; do not make a playing source
                         # fail merely because its metadata is not yet available.
                         self.logger.debug("Frontier source metadata snapshot unavailable", exc_info=True)
+                relay = self.provider.wav_relays.get(url)
+                if (relay and relay.live and media.media_type == MediaType.AUDIO_SOURCE
+                        and self.get_config_value(CONF_SPOTIFY_METADATA_SWITCH, False)):
+                    # Only the existing WAV path is eligible; keep MP3/FLAC
+                    # and the default continuous source completely untouched.
+                    session = self.mass.players.get_audio_source_session(media.source_id)
+                    source_provider = self.mass.get_provider(session.provider_instance_id) if session else None
+                    if (source_provider and source_provider.domain == "spotify_connect"
+                            and session.playback_session_id == media.queue_session_id):
+                        relay.transition = self._spotify_transition(media, spotify_uri, renderer)
                 metadata = self._transport_metadata(handoff_media, url, codec)
                 uri_attempted = True
                 await renderer.async_set_transport_uri(url, handoff_media.title or "Music Assistant", metadata)
@@ -280,6 +299,62 @@ class FrontierPlayer(Player):
                 self._attr_playback_state = PlaybackState.IDLE
                 self.update_state()
                 raise PlayerCommandFailed(f"Frontier playback: {err}") from None
+
+    def _spotify_transition(self, media, track_uri, renderer):
+        """Return the one-shot-per-track cue handler for this source selection."""
+        disabled = False
+
+        async def transition(current):
+            nonlocal track_uri, disabled
+            if disabled:
+                return None
+            try:
+                snapshot, _, _, identity = spotify_track_snapshot(self.mass, media)
+                if not identity or identity == track_uri:
+                    return None
+                async with self._command_lock:
+                    if (current.closed or self._ma_media is None
+                            or self._ma_media.queue_session_id != media.queue_session_id
+                            or self._ma_media.uri != current.url
+                            or self._next_media is not None
+                            or not self.get_config_value(CONF_SPOTIFY_METADATA_SWITCH, False)):
+                        return None
+                    # Re-read after the lock: a skip may have superseded the metadata.
+                    snapshot, _, _, identity = spotify_track_snapshot(self.mass, media)
+                    if not identity or identity == track_uri:
+                        return None
+                    relay = self.provider.wav_relays.create(
+                        self.player_id, self.api.ip, current.upstream, current.rate, None, current.bits
+                    )
+                    # Prevent an eager GET during SetNext from opening a second
+                    # Spotify request. The active producer hands over its PCM.
+                    relay.producer = asyncio.current_task()
+                    try:
+                        await asyncio.wait_for(renderer.async_set_next_transport_uri(
+                            relay.url, snapshot.title or "Spotify Connect",
+                            self._transport_metadata(snapshot, relay.url, "wav")), 5)
+                    except (UpnpError, TimeoutError, ValueError, AttributeError, TypeError, FSError):
+                        relay.producer = None
+                        self.provider.wav_relays.discard(relay.url)
+                        disabled = True
+                        self.logger.warning("Frontier Spotify Next rejected; keeping continuous audio")
+                        return None
+                    except asyncio.CancelledError:
+                        relay.producer = None
+                        self.provider.wav_relays.discard(relay.url)
+                        raise
+                    self._next_media = replace(self._ma_media, uri=relay.url)
+                    self._spotify_next_until = time.monotonic() + 15
+                    track_uri = identity
+                    self.logger.info("Frontier Spotify metadata transition: %s", snapshot.title)
+                    return relay
+            except (AttributeError, TypeError, ValueError, FSError):
+                disabled = True
+                self.logger.debug("Frontier Spotify transition unavailable; keeping continuous audio",
+                                  exc_info=True)
+                return None
+
+        return transition
 
     async def enqueue_next_media(self, media):
         # Only MA's ordinary finite queue items use native SetNext.
@@ -560,6 +635,11 @@ class FrontierPlayer(Player):
             TransportState.TRANSITIONING: PlaybackState.PLAYING,
             TransportState.PAUSED_PLAYBACK: PlaybackState.PAUSED,
         }.get(state, PlaybackState.IDLE)
+        # In the tested native transition the client briefly loads. Do not
+        # report an idle group while a successful Spotify Next is taking over.
+        if (self._attr_playback_state == PlaybackState.IDLE
+                and time.monotonic() < self._spotify_next_until):
+            self._attr_playback_state = PlaybackState.PLAYING
         self._attr_active_source = None
         self._attr_current_media = self._ma_media
         position = r.media_position
@@ -567,7 +647,9 @@ class FrontierPlayer(Player):
             self._attr_elapsed_time = float(position)
             stamp = r.media_position_updated_at
             self._attr_elapsed_time_last_updated = stamp.timestamp() if stamp else time.time()
-        if self._attr_playback_state == PlaybackState.IDLE and self._next_media is None:
+        if self._attr_playback_state == PlaybackState.IDLE and (
+                self._next_media is None or self._spotify_next_until
+        ):
             self._clear_media()
         return True
 
@@ -659,6 +741,7 @@ class FrontierPlayer(Player):
         self._attr_playback_state = PlaybackState.IDLE
 
     def _clear_media(self):
+        self._spotify_next_until = 0.0
         self.provider.wav_relays.discard_player(self.player_id)
         self._ma_media = None
         self._next_media = None
